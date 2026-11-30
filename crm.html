@@ -569,6 +569,7 @@ select option { background:var(--dark); }
         <button class="filter-tab" id="filtertab-presup-vencido" style="border-color:var(--red);color:var(--red)" onclick="setFilter('presup','vencido',this)">⏰ Vencidos <span class="nav-badge red" id="badge-presup-vencidos" style="margin-left:2px">0</span></button>
         <button class="filter-tab" id="filtertab-presup-seguimiento" style="border-color:var(--orange);color:var(--orange)" onclick="setFilter('presup','seguimiento',this)">📅 Seguimiento <span class="nav-badge" id="badge-presup-seguimiento" style="margin-left:2px;background:var(--orange)">0</span></button>
         <button class="filter-tab" id="filtertab-presup-sininforme" style="border-color:#9b59b6;color:#9b59b6" onclick="setFilter('presup','sininforme',this)">📋 Sin informe <span class="nav-badge" id="badge-presup-sininforme" style="margin-left:2px;background:#9b59b6">0</span></button>
+        <button class="filter-tab" id="filtertab-presup-faltaoc" style="border-color:#e67e22;color:#e67e22" onclick="setFilter('presup','faltaoc',this)" title="Aprobados que esperan la orden de compra">📎 Falta OC <span class="nav-badge" id="badge-presup-faltaoc" style="margin-left:2px;background:#e67e22">0</span></button>
         <button class="filter-tab" id="filtertab-presup-postergado" style="border-color:#e6a23c;color:#e6a23c" onclick="setFilter('presup','postergado',this)">⏸ Postergados <span class="nav-badge" id="badge-presup-postergado" style="margin-left:2px;background:#e6a23c">0</span></button>
         <button class="filter-tab" id="filtertab-presup-sinmotivo" style="border-color:#e07a7a;color:#e07a7a" onclick="setFilter('presup','sinmotivo',this)">❓ Sin motivo <span class="nav-badge red" id="badge-presup-sinmotivo" style="margin-left:2px">0</span></button>
       </div>
@@ -2015,7 +2016,7 @@ async function syncAll() {
     await precargarHojas(['CLIENTES','MAQUINAS','TRABAJOS','PRESUPUESTOS','ALERTAS','PROVEEDORES','CONTRATOS','TARIFARIO','INFORMES','OPORTUNIDADES_LOG','PEAJES',
       'CAJAS_HERRAMIENTAS','CHECKLIST_VISITAS','GASTOS_ESTRUCTURA','VEHICULOS','VEHICULO_SERVICES','TERCIARIZADO','TERCIARIZADO_LIQUIDACIONES',
       'GASTOS_PERSONALES','CALENDARIO_VISITAS','INVERSIONES','STOCK_SIMULADO','PROSPECTOS','CONFIG','POSTVENTA','SUELDOS','REGLAS_SERVICE',
-      'EVENTOS_WEB','ACCESOS_MI_FLOTA','MI_DIA_ACCESOS','HOROMETROS']);
+      'EVENTOS_WEB','ACCESOS_MI_FLOTA','MI_DIA_ACCESOS','HOROMETROS','ORDENES_COMPRA']);
     const [cl,mq,tr,pr,al,pv,ct,tf,inf,opl,pj,ch,chk,ge,vh,vs,tz,tzl,gp,vc,inv,ssim,pros,cfg,pvt,sue,rsv,evw,acf,mda,hor] = await Promise.all([
       fetchSheet('CLIENTES'), fetchSheet('MAQUINAS'),
       fetchSheet('TRABAJOS'), fetchSheet('PRESUPUESTOS'), fetchSheet('ALERTAS'),
@@ -2031,6 +2032,13 @@ async function syncAll() {
     if(window._hojasConError.length) {
       showToast(`⚠️ No se pudieron leer: ${window._hojasConError.join(', ')}. Lo que ves ahí puede estar viejo — volvé a Sincronizar antes de cargar algo nuevo.`, 'error');
     }
+    // v17.93 — órdenes de compra (una OC puede cubrir varios presupuestos)
+    const _ocs = await fetchSheet('ORDENES_COMPRA');
+    if(!window._hojasConError.includes('ORDENES_COMPRA')) DB.ordenesCompra = _ocs.filter(r=>String(r.ID||'').trim()).map(r=>({
+      id:String(r.ID).trim(), numero:String(r.NUMERO||'').trim(), clienteId:String(r.CLIENTE_ID||'').trim(),
+      fecha:String(r.FECHA||'').trim(), monto:ocNum(r.MONTO), url:String(r.URL||'').trim(),
+      presupuestos:String(r.PRESUPUESTOS||'').split(',').map(x=>x.trim()).filter(Boolean), notas:String(r.NOTAS||'')
+    }));
 
     // ── Salvavidas: detectar encabezados rotos ──────────────────────────────
     // Si alguien inserta sin querer una fila en blanco arriba de los
@@ -2062,7 +2070,8 @@ async function syncAll() {
       estado:(r.ESTADO||'activo').toLowerCase().trim(), ultimoContacto:r.ULTIMO_CONTACTO||r.ULTIMO_CONTACTO_||'',
       notas:r.NOTAS||'', tokenPortal:r.TOKEN_PORTAL||'', cuit:String(r.CUIT||'').trim(),
       origen:String(r.ORIGEN||'').trim(), origenDetalle:String(r.ORIGEN_DETALLE||'').trim(), sedes:String(r.SEDES||'').trim(),
-      condicionIva:String(r.CONDICION_IVA||'').trim(), domicilioFiscal:String(r.DOMICILIO_FISCAL||'').trim()
+      condicionIva:String(r.CONDICION_IVA||'').trim(), domicilioFiscal:String(r.DOMICILIO_FISCAL||'').trim(),
+      pideOc:String(r.PIDE_OC||'').trim().toUpperCase()==='SI' // v17.93
     }));
     if(mq.length) DB.maquinas = mq.map(r=>({
       id:resolverIdEstable(r,'MAQUINAS'), clienteId:String(r.CLIENTE_ID||'').trim(), marca:r.MARCA||'',
@@ -2228,6 +2237,7 @@ async function syncAll() {
             diferenciaUsd:parseFloat(r.DIFERENCIA_USD)||0,
             diferenciaPct:parseFloat(r.DIFERENCIA_PCT)||0,
             comprobantePago:r.COMPROBANTE_PAGO||'', facturaUrl:String(r.FACTURA_URL||'').trim(),
+            ocEstado:String(r.OC_ESTADO||'').trim().toLowerCase(), ocId:String(r.OC_ID||'').trim(), ocPedida:String(r.OC_PEDIDA||'').trim(), // v17.93
             fecha:r.FECHA||'', notas:r.NOTAS||'',
             serieMaquina:r.SERIE_MAQUINA||'', modeloMaquina:r.MODELO_MAQUINA||'', horometro:r.HOROMETRO||'',
             fechaDescarga:r.FECHA_DESCARGA||'', fechaEnviado:r.FECHA_ENVIADO||'',
@@ -5676,6 +5686,102 @@ function adjuntarFactura(presupId){
   inp.click();
 }
 
+// ============================================================
+// v17.93 — ÓRDENES DE COMPRA
+// Cada presupuesto puede estar "con OC", "OC pendiente" o "sin OC". Una misma OC puede cubrir varios
+// presupuestos del mismo cliente. El PDF o la foto de la OC va a Drive ("MEB ORDENES DE COMPRA/AAAA-MM").
+// Si el cliente "pide OC", un presupuesto aprobado sin marcar cuenta como "OC pendiente".
+// ============================================================
+function ocNum(v){
+  if(typeof v==='number') return v;
+  let t=String(v==null?'':v).replace(/[^0-9,.\-]/g,'');
+  if(/^\d{1,3}(\.\d{3})+$/.test(t)) return Number(t.replace(/\./g,''));
+  if(t.lastIndexOf(',')>t.lastIndexOf('.')) t=t.replace(/\./g,'').replace(',','.'); else t=t.replace(/,/g,'');
+  return Number(t)||0;
+}
+function _montoFinalPresup(p){ return Math.round(p.recargoPct ? (Number(p.monto)||0)*(1+p.recargoPct/100) : (Number(p.monto)||0)); }
+function ocDe(p){ return p && p.ocId ? (DB.ordenesCompra||[]).find(o=>o.id===p.ocId) || null : null; }
+function ocEstadoEfectivo(p){
+  if(!p) return '';
+  if(p.ocEstado) return p.ocEstado;
+  const cl = DB.clientes.find(c=>String(c.id)===String(p.clienteId));
+  return (cl && cl.pideOc && p.estado==='aprobado') ? 'pendiente' : '';
+}
+function presupuestoEsperaOC(p){ return !!p && p.estado==='aprobado' && p.estadoCobro!=='cobrado' && ocEstadoEfectivo(p)==='pendiente'; }
+function chipOC(p){
+  if(!p || p.estado==='no aprobado') return '';
+  const est = ocEstadoEfectivo(p), oc = ocDe(p);
+  const abrir = `openModal('ordenCompra',DB.presupuestos.find(x=>x.id==='${p.id}'))`;
+  if(est==='con') {
+    return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px;background:rgba(46,204,113,0.12);border-color:#25d366;color:#25d366;white-space:nowrap" onclick="${abrir}" title="Orden de compra cargada — clic para ver o editar">📎 OC ${prosEsc(oc?oc.numero:'')}</button>`
+      + (oc&&oc.url?`<a class="btn-secondary" style="font-size:10px;padding:3px 6px;text-decoration:none;border-color:#25d366;color:#25d366" href="${prosEsc(oc.url)}" target="_blank" title="Abrir el PDF de la orden de compra">📄</a>`:'');
+  }
+  if(est==='pendiente') {
+    const ped = p.ocPedida ? ` · pedida ${fmtDate(p.ocPedida)}` : ' · sin pedir';
+    return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px;background:rgba(230,126,34,0.15);border-color:#e67e22;color:#e67e22;white-space:nowrap" onclick="${abrir}" title="Falta la orden de compra — clic para cargarla o pedirla">⏳ OC pendiente${ped}</button>`
+      + `<button class="btn-secondary" style="font-size:10px;padding:3px 6px;border-color:#25d366;color:#25d366" onclick="pedirOC('${p.id}','wa')" title="Pedir la orden de compra por WhatsApp">📲</button>`;
+  }
+  if(est==='sin') return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px;color:var(--muted)" onclick="${abrir}" title="Marcado sin orden de compra — clic para cambiar">Sin OC</button>`;
+  return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px" onclick="${abrir}" title="Orden de compra: cargarla, marcarla pendiente o sin OC">📎 OC</button>`;
+}
+function _setOcLocal(p, estado){
+  if(estado!=='con' && p.ocId){
+    const oc = ocDe(p); if(oc) oc.presupuestos = oc.presupuestos.filter(x=>x!==p.id);
+    p.ocId = '';
+  }
+  p.ocEstado = estado;
+}
+function marcarOcPresupuesto(presupId, estado){
+  const p = DB.presupuestos.find(x=>x.id===presupId); if(!p) return;
+  _setOcLocal(p, estado);
+  saveLocal(); try{ refreshCurrentPage(); }catch(e){}
+  writeToSheet({ action:'setOcPresupuesto', id:p.id, row:{ estado } });
+}
+function pedirOC(presupId, via){
+  const p = DB.presupuestos.find(x=>x.id===presupId); if(!p) return;
+  const cl = DB.clientes.find(c=>String(c.id)===String(p.clienteId)) || {};
+  const n4 = String(p.num||'').padStart(4,'0');
+  const que = String(p.motivo || (p.descripcion||'').split('\n')[0].split('|')[0] || 'el trabajo').trim();
+  const msg = `Hola ${cl.nombre||''}! ¿Cómo andan? Les escribo de MEB por el presupuesto N° ${n4} (${que}) por ${fmtMonto(_montoFinalPresup(p))}. ¿Nos podrían enviar la orden de compra para avanzar? Muchas gracias, saludos!`;
+  if(via==='mail'){
+    if(!cl.email){ showToast('Este cliente no tiene email cargado','error'); return; }
+    window.open('mailto:'+encodeURIComponent(cl.email)+'?subject='+encodeURIComponent('Orden de compra — Presupuesto N° '+n4)+'&body='+encodeURIComponent(msg), '_blank');
+  } else {
+    const tel = String(cl.telefono||'').replace(/\D/g,'');
+    if(!tel){ showToast('Este cliente no tiene teléfono cargado','error'); return; }
+    window.open('https://wa.me/'+tel+'?text='+encodeURIComponent(msg), '_blank');
+  }
+  p.ocPedida = today(); if(p.ocEstado!=='con') p.ocEstado = 'pendiente';
+  saveLocal(); try{ refreshCurrentPage(); }catch(e){}
+  const lbl = document.getElementById('oc-pedida-lbl'); if(lbl) lbl.textContent = 'Pedida hoy';
+  writeToSheet({ action:'setOcPresupuesto', id:p.id, row:{ estado:p.ocEstado, pedida:p.ocPedida } });
+}
+function ocMostrarSeccion(){
+  const v = (document.querySelector('input[name="f-ocest"]:checked')||{}).value || '';
+  document.getElementById('oc-sec-con').style.display = v==='con' ? 'block' : 'none';
+  document.getElementById('oc-sec-pend').style.display = v==='pendiente' ? 'block' : 'none';
+  ocRecalcular();
+}
+function ocElegirExistente(sel){
+  const oc = (DB.ordenesCompra||[]).find(o=>o.id===sel.value);
+  document.getElementById('f-ocnum').value = oc ? oc.numero : '';
+  document.getElementById('f-ocfecha').value = oc ? (oc.fecha||'').slice(0,10) : today();
+  document.getElementById('f-ocmonto').value = oc && oc.monto ? oc.monto : '';
+  document.getElementById('f-ocnotas').value = oc ? oc.notas : '';
+  document.getElementById('oc-archivo-actual').innerHTML = oc && oc.url ? `<a href="${prosEsc(oc.url)}" target="_blank" style="color:#25d366">📄 Ver el archivo cargado</a> — subí otro solo si querés reemplazarlo` : '';
+  if(oc) document.querySelectorAll('.f-ocpres').forEach(ch=>{ if(oc.presupuestos.includes(ch.value)) ch.checked = true; });
+  ocRecalcular();
+}
+function ocRecalcular(){
+  const el = document.getElementById('oc-suma'); if(!el) return;
+  let suma = 0;
+  document.querySelectorAll('.f-ocpres:checked').forEach(ch=>{ const p = DB.presupuestos.find(x=>x.id===ch.value); if(p) suma += _montoFinalPresup(p); });
+  const monto = ocNum(document.getElementById('f-ocmonto').value);
+  const dif = monto>0 && Math.abs(monto-suma) > Math.max(1, suma*0.01);
+  el.innerHTML = `Suma de los presupuestos marcados: <b>${fmtMonto(suma)}</b>` + (monto>0 ? (dif ? ` · <span style="color:#e67e22">⚠️ la OC dice ${fmtMonto(monto)} (diferencia ${fmtMonto(monto-suma)})</span>` : ' · <span style="color:#25d366">✔ coincide con la OC</span>') : '');
+}
+// ============================================================
+
 // v17.82 — "pestañita" de la fecha exacta de cobro: se abre desde el 📅 al lado del cobro
 // (Presupuestos, Trabajos, Contratos). Cambia solo la fecha, sin tocar monto ni dólar, y la
 // escribe en el presupuesto Y en su trabajo (y en el Sheet en las dos hojas), así Dashboard,
@@ -6251,6 +6357,9 @@ function renderPresupuestos() {
     const bps = document.getElementById('badge-presup-seguimiento'); if(bps) bps.textContent = sinSeguimiento.length;
     const sinInforme = DB.presupuestos.filter(presupuestoSinInforme);
     const bsi = document.getElementById('badge-presup-sininforme'); if(bsi) bsi.textContent = sinInforme.length;
+    const faltaOC = DB.presupuestos.filter(presupuestoEsperaOC); // v17.93
+    const faltaOCSinPedir = faltaOC.filter(p=>!p.ocPedida).length;
+    const bfo = document.getElementById('badge-presup-faltaoc'); if(bfo) bfo.textContent = faltaOC.length;
     const bsm = document.getElementById('badge-presup-sinmotivo'); if(bsm) bsm.textContent = sinMotivo;
     resumenEl.innerHTML = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
       <div class="stat-card orange"><div class="stat-val">${pend.length}</div><div class="stat-label">PENDIENTES · ${fmtMonto(sum(pend))}</div></div>
@@ -6258,6 +6367,7 @@ function renderPresupuestos() {
       <div class="stat-card red"><div class="stat-val">${noAprob.length}</div><div class="stat-label">NO APROBADOS · ${fmtMonto(sum(noAprob))}</div></div>
     </div>
     ${sinInforme.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(155,89,182,0.12);border:1px solid #9b59b6;border-radius:6px;font-size:12px;color:#c39bd3;cursor:pointer" onclick="setFilter('presup','sininforme',document.getElementById('filtertab-presup-sininforme'))">📋 <b>${sinInforme.length}</b> presupuesto${sinInforme.length!==1?'s':''} aprobado${sinInforme.length!==1?'s':''} de los últimos 2 meses <b>sin informe técnico</b> — tocá para verlos (si alguno ya no hace falta, sacale el aviso con "✕ Ya está")</div>` : ''}
+    ${faltaOC.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(230,126,34,0.12);border:1px solid #e67e22;border-radius:6px;font-size:12px;color:#e67e22;cursor:pointer" onclick="setFilter('presup','faltaoc',document.getElementById('filtertab-presup-faltaoc'))">📎 <b>${faltaOC.length}</b> presupuesto${faltaOC.length!==1?'s':''} aprobado${faltaOC.length!==1?'s':''} esperan la <b>orden de compra</b> · ${fmtMonto(sum(faltaOC))}${faltaOCSinPedir?` — <b>${faltaOCSinPedir} sin pedir todavía</b>`:''} — tocá para verlos y pedirla</div>` : ''}
     ${vencidos.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(231,76,60,0.12);border:1px solid var(--red);border-radius:6px;font-size:12px;color:var(--red)">⏰ <b>${vencidos.length}</b> presupuesto${vencidos.length!==1?'s':''} aprobado${vencidos.length!==1?'s':''} sin cobrar, con el plazo de pago vencido · ${fmtMonto(sum(vencidos))} — mirá la pestaña "⏰ Vencidos"</div>` : ''}
     ${noAprob.length ? `<div style="font-size:11px;color:var(--muted);margin-top:8px;padding:8px 12px;background:var(--card);border-radius:6px">
       De esos ${noAprob.length}: <b style="color:#e07a7a">${noAprobReales.length} son pérdida real</b> (precio, fondos, comunicación, etc.)
@@ -6271,6 +6381,7 @@ function renderPresupuestos() {
   if(filters.presup==='vencido') data=data.filter(p=>diasPlazoVencido(p)!==null);
   else if(filters.presup==='seguimiento') data=data.filter(p=>diasPresupuestoSinSeguimiento(p)!==null);
   else if(filters.presup==='sininforme') data=data.filter(presupuestoSinInforme);
+  else if(filters.presup==='faltaoc') data=data.filter(presupuestoEsperaOC);
   else if(filters.presup==='sinmotivo') data=data.filter(presupuestoSinMotivo);
   else if(filters.presup==='postergado') data=data.filter(p=>esPostergado(p) || parecePostergado(p)).sort((a,b)=>(esPostergado(b)-esPostergado(a)) || String(_isoFlex(a.postergadoHasta)).localeCompare(String(_isoFlex(b.postergadoHasta))));
   else if(filters.presup!=='todos') data=data.filter(p=>p.estado===filters.presup);
@@ -6314,6 +6425,7 @@ function renderPresupuestos() {
     if(filters.presup==='vencido') dataSinBusqueda=dataSinBusqueda.filter(p=>diasPlazoVencido(p)!==null);
     else if(filters.presup==='seguimiento') dataSinBusqueda=dataSinBusqueda.filter(p=>diasPresupuestoSinSeguimiento(p)!==null);
     else if(filters.presup==='sininforme') dataSinBusqueda=dataSinBusqueda.filter(presupuestoSinInforme);
+    else if(filters.presup==='faltaoc') dataSinBusqueda=dataSinBusqueda.filter(presupuestoEsperaOC);
     else if(filters.presup==='sinmotivo') dataSinBusqueda=dataSinBusqueda.filter(presupuestoSinMotivo);
     else if(filters.presup!=='todos') dataSinBusqueda=dataSinBusqueda.filter(p=>p.estado===filters.presup);
     if(search && dataSinBusqueda.length){
@@ -6343,6 +6455,7 @@ function renderPresupuestos() {
       <td><div class="actions">
         <button class="btn-secondary" title="Editar" onclick="generarPresupuestoPDF('${p.id}')">✏️</button>
         <button class="btn-secondary" onclick="cambiarEstado('presupuestos','${p.id}',['pendiente','aprobado','no aprobado'])">Estado</button>
+        ${chipOC(p)}
         <button class="btn-secondary" style="font-size:10px;padding:3px 8px${p.excepcionPago?';background:rgba(0,59,112,0.15);border-color:#003B70;color:#6fa8dc':''}" onclick="openModal('excepcionPago', DB.presupuestos.find(x=>x.id==='${p.id}'))" title="${p.excepcionPago?'Excepción registrada — clic para ver o editar':'Dejar constancia de un acuerdo de pago distinto al pactado'}">📝 ${p.excepcionPago?'Excepción':'Excepción de pago'}</button>
         ${p.estado==='pendiente' ? `<button class="btn-secondary" style="font-size:10px;padding:3px 8px${diasPresupuestoSinSeguimiento(p)!==null?';background:rgba(230,126,34,0.15);border-color:#e67e22;color:#e67e22':''}" onclick="guardarProximoSeguimiento('${p.id}')" title="${p.proximoSeguimiento?'Próximo seguimiento: '+p.proximoSeguimiento+' — clic para cambiarlo':'Programar próximo seguimiento'}">📅 ${p.proximoSeguimiento||'Seguimiento'}</button>${diasPresupuestoSinSeguimiento(p)!==null&&cl&&cl.telefono?`<button class="btn-secondary" style="font-size:10px;padding:3px 8px;background:rgba(37,211,102,0.15);border-color:#25d366;color:#25d366" onclick="seguirPresupuestoWhatsApp('${p.id}')" title="Mandar mensaje de seguimiento por WhatsApp">📲</button>`:''}` : ''}
         ${p.estado==='no aprobado' ? (p.motivoNoAprobado
@@ -9426,7 +9539,7 @@ function duplicarPresupuesto(id) {
   ['estadoCobro','fechaCobroReal','tcCobro','montoCobradoReal','usdRecibido','diferenciaUsd','diferenciaPct','comprobantePago',
    'facturaUrl','fechaDescarga','fechaEnviado','informeGenerado','informeGuardado','informeDriveUrl','checklistId',
    'motivoNoAprobado','informeAlertaOk','informeFaltanteMotivo','informeFaltanteNota','motivoNota','presupVinculadoId',
-   'proximoSeguimiento','postergadoHasta','excepcionPago','clienteNombreSheet'].forEach(k => { delete nuevo[k]; });
+   'proximoSeguimiento','postergadoHasta','excepcionPago','clienteNombreSheet','ocEstado','ocId','ocPedida'].forEach(k => { delete nuevo[k]; });
   Object.keys(nuevo).forEach(k => { if (/^econ/i.test(k)) delete nuevo[k]; });
   nuevo.num = DB.presupCounter++;
   nuevo.estado = 'pendiente';
@@ -12409,6 +12522,7 @@ function openModal(type, data={}) {
       <div class="form-group"><label>CUIT</label><input id="f-cuit" value="${data.cuit||''}" placeholder="Ej: 30-71234567-8"/></div>
       <div class="form-group"><label>Condición frente al IVA</label><select id="f-condiva"><option value="">— Sin dato —</option>${CONDICIONES_IVA.map(x=>`<option ${data.condicionIva===x?'selected':''}>${x}</option>`).join('')}</select></div>
       <div class="form-group full"><label>Domicilio fiscal</label><input id="f-domfiscal" value="${prosEsc(data.domicilioFiscal||'')}" placeholder="Calle, número, localidad (como figura en ARCA)"/></div>
+      <div class="form-group full"><label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="f-pideoc" ${data.pideOc?'checked':''} style="width:16px;height:16px"/> 📎 Este cliente pide orden de compra (al aprobarle un presupuesto queda "OC pendiente" hasta que llegue)</label></div>
       <div class="form-group"><label>Zona / Provincia</label><input id="f-zona" value="${data.zona||''}"/></div>
       <div class="form-group"><label>Otras sedes / sucursales (zonas)</label><input id="f-sedes" value="${prosEsc(data.sedes||'')}" placeholder="Ej: Luján, Campana"/></div>
       <div class="form-group"><label>Estado</label>
@@ -12433,7 +12547,7 @@ function openModal(type, data={}) {
           return;
         }
       }
-      guardar('clientes',{id:data.id||siguienteIdCliente(),nombre:nombreForm,empresa:gv('f-empresa'),telefono:gv('f-telefono'),email:gv('f-email'),zona:gv('f-zona'),estado:gv('f-estado'),ultimoContacto:gv('f-contacto'),notas:gv('f-notas'),cuit:gv('f-cuit'),tokenPortal:data.tokenPortal||'',origen:gv('f-origen'),origenDetalle:gv('f-origen-det').trim(),sedes:gv('f-sedes').trim(),condicionIva:gv('f-condiva'),domicilioFiscal:gv('f-domfiscal').trim()},'nombre');
+      guardar('clientes',{id:data.id||siguienteIdCliente(),nombre:nombreForm,empresa:gv('f-empresa'),telefono:gv('f-telefono'),email:gv('f-email'),zona:gv('f-zona'),estado:gv('f-estado'),ultimoContacto:gv('f-contacto'),notas:gv('f-notas'),cuit:gv('f-cuit'),tokenPortal:data.tokenPortal||'',origen:gv('f-origen'),origenDetalle:gv('f-origen-det').trim(),sedes:gv('f-sedes').trim(),condicionIva:gv('f-condiva'),domicilioFiscal:gv('f-domfiscal').trim(),pideOc:!!(document.getElementById('f-pideoc')||{}).checked},'nombre');
     };
   }
 
@@ -13031,6 +13145,93 @@ function openModal(type, data={}) {
       const nota = gv('f-motNota');
       delete data._forzarPostergado;
       guardarMotivoNoAprobado(data.id, categoria, vinculo, nota, categoria==='postergado' ? (gv('f-motPostFecha') || _sumarDiasIso(today(), 45)) : '');
+    };
+  }
+  else if(type==='ordenCompra') {
+    // v17.93 — orden de compra del presupuesto
+    const p = data; const n4 = String(p.num||'').padStart(4,'0');
+    const cl = DB.clientes.find(c=>String(c.id)===String(p.clienteId)) || {};
+    title = 'ORDEN DE COMPRA — PRESUPUESTO N° ' + n4;
+    const est = ocEstadoEfectivo(p) || (cl.pideOc ? 'pendiente' : '');
+    const ocAct = ocDe(p);
+    const ocsCli = (DB.ordenesCompra||[]).filter(o=>String(o.clienteId)===String(p.clienteId));
+    const candidatos = DB.presupuestos.filter(x=>String(x.clienteId)===String(p.clienteId) && (x.id===p.id || (ocAct&&ocAct.presupuestos.includes(x.id)) || ((x.estado==='aprobado'||x.estado==='pendiente') && x.estadoCobro!=='cobrado')))
+      .sort((a,b)=>(parseInt(b.num)||0)-(parseInt(a.num)||0));
+    const marcado = x => x.id===p.id || (ocAct && ocAct.presupuestos.includes(x.id));
+    const radio = (v, txt) => `<label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin:4px 0"><input type="radio" name="f-ocest" value="${v}" ${est===v?'checked':''} onchange="ocMostrarSeccion()" style="width:16px;height:16px"/> ${txt}</label>`;
+    body = `<div class="form-grid">
+      <div class="form-group full" style="background:rgba(230,126,34,0.06);border-radius:6px;padding:10px 12px">
+        <label style="margin-bottom:2px">${prosEsc(cl.nombre||'')}${cl.pideOc?' · <span style="color:#e67e22">pide orden de compra</span>':''}</label>
+        ${radio('con','📎 Con orden de compra (ya llegó)')}
+        ${radio('pendiente','⏳ OC pendiente (hay que pedirla o está por llegar)')}
+        ${radio('sin','Sin orden de compra (este cliente / trabajo no la usa)')}
+      </div>
+      <div class="form-group full" id="oc-sec-pend" style="display:${est==='pendiente'?'block':'none'}">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn-secondary" style="border-color:#25d366;color:#25d366" onclick="pedirOC('${p.id}','wa')">📲 Pedir por WhatsApp</button>
+          <button type="button" class="btn-secondary" onclick="pedirOC('${p.id}','mail')">✉️ Pedir por mail</button>
+          <span id="oc-pedida-lbl" style="font-size:12px;color:var(--muted)">${p.ocPedida?'Última vez pedida: '+fmtDate(p.ocPedida):'Todavía no se pidió'}</span>
+        </div>
+      </div>
+      <div class="form-group full" id="oc-sec-con" style="display:${est==='con'?'block':'none'}">
+        <div class="form-grid">
+          ${ocsCli.length ? `<div class="form-group full"><label>¿Es una OC que ya cargaste? (una OC puede cubrir varios presupuestos)</label>
+            <select id="f-ocexist" onchange="ocElegirExistente(this)"><option value="">➕ Es una OC nueva</option>${ocsCli.map(o=>`<option value="${o.id}" ${ocAct&&ocAct.id===o.id?'selected':''}>OC ${prosEsc(o.numero)} · ${fmtDate(o.fecha)} · ${fmtMonto(o.monto)}</option>`).join('')}</select></div>` : ''}
+          <div class="form-group"><label>N° de orden de compra *</label><input id="f-ocnum" value="${prosEsc(ocAct?ocAct.numero:'')}" placeholder="Ej: 4512/2026"/></div>
+          <div class="form-group"><label>Fecha de la OC</label><input id="f-ocfecha" type="date" value="${ocAct&&ocAct.fecha?ocAct.fecha.slice(0,10):today()}"/></div>
+          <div class="form-group"><label>Monto de la OC</label><input id="f-ocmonto" value="${ocAct&&ocAct.monto?ocAct.monto:''}" placeholder="Como figura en la OC" oninput="ocRecalcular()"/></div>
+          <div class="form-group"><label>Archivo (PDF o foto)</label><input id="f-ocarchivo" type="file" accept="application/pdf,image/*"/></div>
+          <div class="form-group full" id="oc-archivo-actual" style="font-size:12px">${ocAct&&ocAct.url?`<a href="${prosEsc(ocAct.url)}" target="_blank" style="color:#25d366">📄 Ver el archivo cargado</a> — subí otro solo si querés reemplazarlo`:''}</div>
+          <div class="form-group full"><label>Presupuestos que cubre esta OC</label>
+            <div style="max-height:170px;overflow:auto;border:1px solid var(--border2);border-radius:4px;padding:6px 10px">
+              ${candidatos.map(x=>`<label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin:3px 0"><input type="checkbox" class="f-ocpres" value="${x.id}" ${marcado(x)?'checked':''} onchange="ocRecalcular()" style="width:15px;height:15px"/> #${String(x.num||'').padStart(4,'0')} · ${prosEsc(String(x.motivo||(x.descripcion||'').split('\n')[0].split('|')[0]).slice(0,50))} · ${fmtMonto(_montoFinalPresup(x))} · ${x.estado}</label>`).join('')}
+            </div>
+            <div id="oc-suma" style="font-size:12px;margin-top:6px"></div>
+          </div>
+          <div class="form-group full"><label>Notas</label><input id="f-ocnotas" value="${prosEsc(ocAct?ocAct.notas:'')}" placeholder="Ej: llegó por WhatsApp de compras; entrega parcial"/></div>
+        </div>
+      </div>
+    </div>`;
+    setTimeout(ocRecalcular, 0);
+    onSave = async () => {
+      const v = (document.querySelector('input[name="f-ocest"]:checked')||{}).value || '';
+      if(v!=='con'){
+        if(!v){ showToast('Elegí una opción','error'); return; }
+        marcarOcPresupuesto(p.id, v); closeModal();
+        showToast(v==='pendiente' ? 'Quedó como OC pendiente' : 'Marcado sin orden de compra', 'success');
+        return;
+      }
+      const numero = document.getElementById('f-ocnum').value.trim();
+      if(!numero){ showToast('Cargá el número de la orden de compra','error'); return; }
+      const sel = document.getElementById('f-ocexist');
+      const ocBase = sel && sel.value ? (DB.ordenesCompra||[]).find(o=>o.id===sel.value) : null;
+      const pres = [...document.querySelectorAll('.f-ocpres:checked')].map(ch=>ch.value);
+      if(!pres.length){ showToast('Marcá al menos un presupuesto','error'); return; }
+      const quitar = ocBase ? ocBase.presupuestos.filter(x=>!pres.includes(x)) : [];
+      if(ocAct && (!ocBase || ocAct.id!==ocBase.id)) quitar.push(p.id); // se pasa a otra OC
+      const monto = ocNum(document.getElementById('f-ocmonto').value);
+      let suma = 0; pres.forEach(id=>{ const x=DB.presupuestos.find(y=>y.id===id); if(x) suma += _montoFinalPresup(x); });
+      if(monto>0 && Math.abs(monto-suma) > Math.max(1, suma*0.01) && !confirm(`El monto de la OC (${fmtMonto(monto)}) no coincide con la suma de los presupuestos marcados (${fmtMonto(suma)}).\n\n¿Guardar igual?`)) return;
+      const file = (document.getElementById('f-ocarchivo').files||[])[0];
+      if(file && file.size > 10*1024*1024){ showToast('El archivo pesa más de 10 MB — comprimilo o sacale una foto más liviana','error'); return; }
+      const base64 = file ? await new Promise(res=>{ const rd=new FileReader(); rd.onload=()=>res(String(rd.result).split(',')[1]); rd.onerror=()=>res(''); rd.readAsDataURL(file); }) : '';
+      const fecha = document.getElementById('f-ocfecha').value || today();
+      const notas = document.getElementById('f-ocnotas').value.trim();
+      closeModal();
+      showToast(file ? 'Guardando la orden de compra y subiendo el archivo…' : 'Guardando la orden de compra…', 'info');
+      const nums = pres.map(id=>{ const x=DB.presupuestos.find(y=>y.id===id); return x?'P'+String(x.num||'').padStart(4,'0'):id; }).join(' ');
+      const r = await writeToSheet({ action:'guardarOrdenCompra', row:{ id:ocBase?ocBase.id:'', numero, clienteId:p.clienteId, cliente:cl.nombre||'', fecha, monto, notas,
+        presupuestos:pres, quitar, url:ocBase?ocBase.url:'', nums, base64, mime:file?(file.type||'application/pdf'):'', ext:file?(file.name.split('.').pop()||'pdf').slice(0,5):'' } });
+      if(!r || !r.ok || !r.id){ showToast('⚠️ No se guardó la orden de compra' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.', 'error'); return; }
+      DB.ordenesCompra = DB.ordenesCompra || [];
+      let oc = DB.ordenesCompra.find(o=>o.id===r.id);
+      if(!oc){ oc = { id:r.id }; DB.ordenesCompra.push(oc); }
+      Object.assign(oc, { numero, clienteId:String(p.clienteId), fecha, monto, url:r.url||oc.url||'', presupuestos:pres, notas });
+      if(ocAct && ocAct.id!==r.id) ocAct.presupuestos = ocAct.presupuestos.filter(x=>x!==p.id);
+      pres.forEach(id=>{ const x=DB.presupuestos.find(y=>y.id===id); if(x){ x.ocEstado='con'; x.ocId=r.id; } });
+      quitar.filter(id=>!pres.includes(id)).forEach(id=>{ const x=DB.presupuestos.find(y=>y.id===id); if(x && x.ocId===r.id){ x.ocId=''; x.ocEstado='pendiente'; } });
+      saveLocal(); try{ refreshCurrentPage(); }catch(e){}
+      showToast(`Orden de compra ${numero} guardada ✔` + (pres.length>1 ? ` (cubre ${pres.length} presupuestos)` : ''), 'success');
     };
   }
   else if(type==='excepcionPago') {
@@ -14347,7 +14548,8 @@ function guardar(tipo, obj, campoRequerido) {
       ZONA:obj.zona||'', ESTADO:obj.estado||'activo',
       ULTIMO_CONTACTO:obj.ultimoContacto||'', NOTAS:obj.notas||'', CUIT:obj.cuit||'',
       ORIGEN:obj.origen||'', ORIGEN_DETALLE:obj.origenDetalle||'', SEDES:obj.sedes||'',
-      CONDICION_IVA:obj.condicionIva||'', DOMICILIO_FISCAL:obj.domicilioFiscal||''
+      CONDICION_IVA:obj.condicionIva||'', DOMICILIO_FISCAL:obj.domicilioFiscal||'',
+      PIDE_OC:obj.pideOc?'SI':'' // v17.93
     }});
   }
 }
