@@ -12100,6 +12100,11 @@ function generarPresupuestoPDF(presupId, clienteIdPrellenado, checklistIdOrigen)
 
     + '<div class="notas-box" id="notasBox" contenteditable="true">' + (p.notas||'Agregar notas, condiciones especiales o aclaraciones...') + '</div>'
 
+    // v17.95 — lo que el cliente recibe además del trabajo (hoy se entregaba pero no se vendía). Editable por si en algún caso no aplica.
+    + '<div contenteditable="true" style="margin:14px 0;padding:11px 14px;border:1px solid #F4B400;border-left:4px solid #F4B400;border-radius:4px;background:#fffbea;font-size:12px;color:#333;line-height:1.5">'
+    + '<b style="color:#1A1A1A">\u2713 Incluye:</b> informe t\u00E9cnico con fotos del trabajo realizado y acceso a tu flota online (Mi Flota), con el historial de cada m\u00E1quina, el hor\u00F3metro y todos los trabajos, disponible las 24 horas.'
+    + '</div>'
+
     + '<div class="condiciones"><div class="condiciones-titulo">Condiciones comerciales</div>'
     + '<div class="cond-grid">'
     + '<div class="cond-item" contenteditable="true">Validez del presupuesto: 15 d\u00EDas corridos</div>'

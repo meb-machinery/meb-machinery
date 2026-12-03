@@ -61,6 +61,18 @@
   .resena-cta{background:rgba(0,59,112,0.25); border:1px solid rgba(111,168,220,0.3); border-radius:6px; padding:14px 16px; font-size:12px; color:var(--muted); margin-top:10px;}
   .resena-cta strong{color:var(--text); display:block; font-family:'Bebas Neue'; font-size:15px; letter-spacing:1px; margin-bottom:3px;}
   .resena-cta a{color:#6fa8dc; text-decoration:underline;}
+  .anual-box{background:linear-gradient(135deg, rgba(244,180,0,0.10), rgba(0,59,112,0.25)); border:1px solid rgba(244,180,0,0.45); border-radius:8px; padding:18px; margin-bottom:22px;}
+  .anual-box .anual-titulo{font-family:'Bebas Neue'; font-size:24px; letter-spacing:1.5px; color:var(--yellow);}
+  .anual-box .anual-msg{font-size:13px; color:var(--text); line-height:1.6; margin:6px 0 14px;}
+  .anual-stats{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:14px;}
+  .anual-stat{background:rgba(0,0,0,0.25); border-radius:6px; padding:10px 6px; text-align:center;}
+  .anual-stat .n{font-family:'Bebas Neue'; font-size:26px; color:var(--text); line-height:1;}
+  .anual-stat .l{font-size:10.5px; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; margin-top:4px;}
+  .anual-maq{border-top:1px solid rgba(255,255,255,0.08); padding:9px 0; font-size:12px;}
+  .anual-maq b{color:var(--text);} .anual-maq .d{color:var(--muted); margin-top:2px;} .anual-maq .px{color:var(--yellow); margin-top:2px;}
+  .anual-cta{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px;}
+  .anual-cta a{display:inline-block; background:var(--yellow); color:var(--black); font-weight:700; font-size:12px; text-decoration:none; padding:9px 16px; border-radius:20px;}
+  .anual-cta a.sec{background:transparent; color:var(--yellow); border:1px solid var(--yellow);}
   .contrato-cta{background:linear-gradient(135deg, rgba(0,59,112,0.35), rgba(244,180,0,0.06)); border:1px solid rgba(244,180,0,0.3); border-radius:6px; padding:16px 18px; margin-bottom:24px;}
   .contrato-cta strong{color:var(--yellow); display:block; font-family:'Bebas Neue'; font-size:17px; letter-spacing:1px; margin-bottom:4px;}
   .contrato-cta p{font-size:12px; color:var(--text); line-height:1.6; margin-bottom:8px;}
@@ -216,6 +228,35 @@ function descargarPDF() {
   else { alert('Bloqueador de popups activo. Permití los popups para este sitio.'); URL.revokeObjectURL(url); }
 }
 
+function htmlResumenAnual(r, cliente) {
+  const nombre = (cliente && cliente.nombre) ? cliente.nombre.split(' ')[0] : '';
+  const fmtN = function(n){ return Number(n || 0).toLocaleString('es-AR'); };
+  let h = '<div class="anual-box">'
+    + '<div class="anual-titulo">Tu ' + r.anio + ' con MEB</div>'
+    + '<div class="anual-msg">' + (nombre ? 'Hola, ' + escHtml(nombre) + '. ' : '') + escHtml(r.mensaje || '') + '</div>'
+    + '<div class="anual-stats">'
+    + '<div class="anual-stat"><div class="n">' + fmtN(r.trabajos) + '</div><div class="l">trabajo' + (r.trabajos === 1 ? '' : 's') + ' realizado' + (r.trabajos === 1 ? '' : 's') + '</div></div>'
+    + '<div class="anual-stat"><div class="n">' + fmtN(r.maquinasAtendidas) + '</div><div class="l">máquina' + (r.maquinasAtendidas === 1 ? '' : 's') + ' atendida' + (r.maquinasAtendidas === 1 ? '' : 's') + '</div></div>'
+    + '<div class="anual-stat"><div class="n">' + (r.horasTotal ? fmtN(r.horasTotal) : '—') + '</div><div class="l">horas trabajadas</div></div>'
+    + '</div>';
+  (r.maquinas || []).forEach(function(m){
+    if (!m.trabajos && !m.horasAnio && !m.proximo) return;
+    h += '<div class="anual-maq"><b>' + escHtml(m.nombre) + '</b>'
+      + '<div class="d">' + (m.trabajos ? m.trabajos + ' trabajo' + (m.trabajos === 1 ? '' : 's') + ' en ' + r.anio : 'Sin trabajos en ' + r.anio)
+      + (m.horasAnio ? ' · ' + fmtN(m.horasAnio) + ' h trabajadas' : '') + (m.horometro ? ' · horómetro ' + fmtN(m.horometro) + ' h' : '') + '</div>'
+      + (m.proximo ? '<div class="px">Próximo: ' + escHtml(m.proximo.tipo) + ' a las ' + fmtN(m.proximo.horas) + ' h (faltan ' + fmtN(m.proximo.faltan) + ' h' + (m.proximo.cuando ? ', aprox. ' + escHtml(m.proximo.cuando) : '') + ')</div>' : '')
+      + '</div>';
+  });
+  const msgWA = 'Hola MEB! Vi el resumen de mi flota de ' + r.anio + ' en Mi Flota. Me interesa un plan de mantenimiento para ' + (r.anio + 1) + '. ¿Me cuentan cómo funciona?';
+  h += '<div class="anual-cta">'
+    + '<a href="https://mebmachinerysolutions.ar/contratos-mantenimiento.html?utm_source=mi_flota&utm_campaign=resumen_anual" target="_blank">Ver planes de mantenimiento →</a>'
+    + '<a class="sec" href="https://wa.me/5491133923254?text=' + encodeURIComponent(msgWA) + '" target="_blank">📲 Quiero mi plan ' + (r.anio + 1) + '</a>'
+    + '</div>'
+    + '<div style="font-size:10.5px;color:var(--muted);margin-top:10px">Las horas y el próximo service se estiman con las lecturas de horómetro que registramos.</div>'
+    + '</div>';
+  return h;
+}
+
 function escHtml(s) {
   return String(s||'').replace(/[&<>"']/g, function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
@@ -338,6 +379,9 @@ function renderFlota(data) {
     + (data.cliente.empresa && data.cliente.empresa !== data.cliente.nombre ? '<div class="empresa">' + escHtml(data.cliente.empresa) + '</div>' : '')
     + '<div class="resumen">' + data.maquinas.length + ' máquina' + (data.maquinas.length!==1?'s':'') + ' registrada' + (data.maquinas.length!==1?'s':'') + ' · ' + totalTrabajos + ' trabajo' + (totalTrabajos!==1?'s':'') + ' realizado' + (totalTrabajos!==1?'s':'') + '</div>'
     + '</div>';
+
+  // v17.95 — "Tu año con MEB": agradecimiento + resumen del año + próximo service + plan de mantenimiento
+  if (data.resumenAnual) html += htmlResumenAnual(data.resumenAnual, data.cliente);
 
   if (!data.maquinas.length) {
     html += '<div class="estado">Todavía no tenés máquinas registradas en nuestro sistema.</div>';

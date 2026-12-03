@@ -99,6 +99,16 @@
     </div>
   </div>
 
+  <!-- v17.95 — del costo de la parada al plan de mantenimiento -->
+  <div class="card resultado" id="contratoBox" style="border-left-color:var(--yellow)">
+    <h2>QUE NO TE VUELVA A PASAR</h2>
+    <p class="nota" style="margin:-4px 0 12px">Esta parada te cuesta <b id="rContrato" style="color:var(--yellow)"></b>. Con un plan de mantenimiento preventivo por horas, el service se hace <b>antes</b> de que la máquina falle: fechas planificadas, precio cerrado por escrito y descuentos desde el 15%.</p>
+    <div style="display:flex; flex-direction:column; gap:10px">
+      <a class="btn" id="btnPlanes" href="https://mebmachinerysolutions.ar/contratos-mantenimiento.html?utm_source=calculadora&utm_campaign=resultado" target="_blank" rel="noopener" style="display:block;text-align:center">VER PLANES DE MANTENIMIENTO</a>
+      <a class="btn wa" id="btnPlanWA" target="_blank" rel="noopener" style="display:block;text-align:center">📲 QUIERO UN PLAN PARA MI MÁQUINA</a>
+    </div>
+  </div>
+
   <div class="card resultado" id="leadBox" style="border-left-color:var(--yellow)" data-clarity-mask="True">
     <h2>¿PREFERÍS QUE TE LLAMEMOS?</h2>
     <p class="nota" style="margin:-4px 0 12px">Dejanos tus datos y Emmanuel te contacta en el día con un presupuesto de diagnóstico y reparación sin cargo.</p>
@@ -110,6 +120,7 @@
       <div class="full"><label>Email (opcional)</label><input id="email" type="email" maxlength="80"></div>
       <div class="full"><label>Algo más que quieras contarnos (opcional)</label><textarea id="extra" rows="2" maxlength="300"></textarea></div>
       <input class="hp" type="text" id="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <div class="full check"><input type="checkbox" id="intContrato"><label for="intContrato" style="margin:0">También me interesa un plan de mantenimiento para que no vuelva a pasar.</label></div>
       <div class="full check"><input type="checkbox" id="ok"><label for="ok" style="margin:0">Acepto que MEB Machinery Solutions me contacte por esta consulta.</label></div>
     </div>
     <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap"><button class="btn" id="btnEnviar" type="button">QUIERO MI PRESUPUESTO</button></div>
@@ -198,6 +209,8 @@ $('btnCalc').addEventListener('click', () => {
   $('rDia').textContent = fm(porDia);
   $('rSem').textContent = fm(porDia * 7);
   $('resultado').style.display = 'block';
+  $('contratoBox').style.display = 'block'; // v17.95
+  $('rContrato').textContent = fm(total) + ' (' + fm(porDia) + ' por día)';
   $('leadBox').style.display = 'block';
   // Botón de WhatsApp con la consulta armada — capta el contacto sin que parezca un formulario
   const maqTxt = [$('marca').value, limpiar($('modelo').value, 60)].filter(Boolean).join(' ') + ' (' + $('tipo').value.toLowerCase() + ')';
@@ -205,6 +218,11 @@ $('btnCalc').addEventListener('click', () => {
     '. Calculé que me cuesta ' + fm(porDia) + ' por día (' + fm(total) + ' en ' + dias + (dias === 1 ? ' día' : ' días') + '). ¿Me pasan el diagnóstico probable y qué haría falta para ponerla a trabajar?';
   $('btnDiag').href = 'https://wa.me/' + WA + '?text=' + encodeURIComponent(msgDiag);
   $('btnDiag').onclick = () => track('click_whatsapp', { tipo: $('tipo').value, marca: $('marca').value, sintoma: $('sintoma').value, perdidaDia: Math.round(porDia), dias });
+  // v17.95 — plan de mantenimiento: link a los planes y WhatsApp con el pedido armado
+  const msgPlan = (PRUEBA ? '[PRUEBA] ' : '') + 'Hola MEB! Usé la calculadora: una parada de mi ' + maqTxt + ' me cuesta ' + fm(porDia) + ' por día. Me interesa un plan de mantenimiento preventivo para que no vuelva a pasar. ¿Me cuentan cómo funciona?';
+  $('btnPlanWA').href = 'https://wa.me/' + WA + '?text=' + encodeURIComponent(msgPlan);
+  $('btnPlanWA').onclick = () => track('click_contrato', { tipo: $('tipo').value, marca: $('marca').value, via: 'whatsapp', perdidaDia: Math.round(porDia) });
+  $('btnPlanes').onclick = () => track('click_contrato', { tipo: $('tipo').value, marca: $('marca').value, via: 'planes', perdidaDia: Math.round(porDia) });
   $('resultado').scrollIntoView({ behavior: 'smooth', block: 'start' });
   track('calculo', { tipo: $('tipo').value, marca: $('marca').value, sintoma: $('sintoma').value, perdidaDia: Math.round(porDia), dias });
 });
@@ -221,7 +239,8 @@ $('btnEnviar').addEventListener('click', () => {
     nombre: limpiar($('empresa').value, 80) || nombre, contacto: nombre, telefono: tel, email: limpiar($('email').value, 80), zona,
     maquina, sintoma: $('sintoma').value,
     perdidaDia: calculo ? Math.round(calculo.porDia) : 0, dias: calculo ? calculo.dias : 0, perdidaTotal: calculo ? Math.round(calculo.total) : 0,
-    extra: limpiar($('extra').value, 300), website: $('website').value, fuente: FUENTE, campania: CAMPANIA
+    extra: limpiar($('extra').value, 300), website: $('website').value, fuente: FUENTE, campania: CAMPANIA,
+    interesContrato: !!($('intContrato') && $('intContrato').checked) // v17.95
   };
   if (PRUEBA) lead.prueba = true;
   track('lead', { tipo: $('tipo').value, marca: $('marca').value, perdidaDia: lead.perdidaDia, dias: lead.dias });
