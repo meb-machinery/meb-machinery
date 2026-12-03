@@ -229,19 +229,23 @@ function descargarPDF() {
 }
 
 function htmlResumenAnual(r, cliente) {
-  const nombre = (cliente && cliente.nombre) ? cliente.nombre.split(' ')[0] : '';
+  // v17.95b — "MARCALBA" → "Marcalba"; "JUAN PÉREZ" → "Juan"
+  const crudo = (cliente && cliente.nombre) ? String(cliente.nombre).trim() : '';
+  const prolijo = crudo.toLowerCase().replace(/(^|[\s.&-])([a-záéíóúñü])/g, function(x, a, b){ return a + b.toUpperCase(); }).replace(/ (De|Del|La|Las|Los|Y|E) /g, function(x){ return x.toLowerCase(); });
+  const nombre = /\b(s\.?a\.?|srl|s\.r\.l\.?|sas|cia|construcciones|municipalidad)\b/i.test(crudo) ? prolijo : prolijo.split(' ')[0];
+  const repetidos = {}; (r.maquinas || []).forEach(function(m){ repetidos[m.nombre] = (repetidos[m.nombre] || 0) + 1; });
   const fmtN = function(n){ return Number(n || 0).toLocaleString('es-AR'); };
-  let h = '<div class="anual-box">'
+  let h = '<div class="anual-box">' + (r.horasTotal ? '' : '<style>.anual-stats{grid-template-columns:repeat(2,1fr)}</style>')
     + '<div class="anual-titulo">Tu ' + r.anio + ' con MEB</div>'
     + '<div class="anual-msg">' + (nombre ? 'Hola, ' + escHtml(nombre) + '. ' : '') + escHtml(r.mensaje || '') + '</div>'
     + '<div class="anual-stats">'
     + '<div class="anual-stat"><div class="n">' + fmtN(r.trabajos) + '</div><div class="l">trabajo' + (r.trabajos === 1 ? '' : 's') + ' realizado' + (r.trabajos === 1 ? '' : 's') + '</div></div>'
     + '<div class="anual-stat"><div class="n">' + fmtN(r.maquinasAtendidas) + '</div><div class="l">máquina' + (r.maquinasAtendidas === 1 ? '' : 's') + ' atendida' + (r.maquinasAtendidas === 1 ? '' : 's') + '</div></div>'
-    + '<div class="anual-stat"><div class="n">' + (r.horasTotal ? fmtN(r.horasTotal) : '—') + '</div><div class="l">horas trabajadas</div></div>'
+    + (r.horasTotal ? '<div class="anual-stat"><div class="n">' + fmtN(r.horasTotal) + '</div><div class="l">horas trabajadas</div></div>' : '')
     + '</div>';
   (r.maquinas || []).forEach(function(m){
     if (!m.trabajos && !m.horasAnio && !m.proximo) return;
-    h += '<div class="anual-maq"><b>' + escHtml(m.nombre) + '</b>'
+    h += '<div class="anual-maq"><b>' + escHtml(m.nombre) + '</b>' + (repetidos[m.nombre] > 1 && m.serie ? ' <span style="color:var(--muted);font-size:11px">· serie ' + escHtml(m.serie) + '</span>' : '')
       + '<div class="d">' + (m.trabajos ? m.trabajos + ' trabajo' + (m.trabajos === 1 ? '' : 's') + ' en ' + r.anio : 'Sin trabajos en ' + r.anio)
       + (m.horasAnio ? ' · ' + fmtN(m.horasAnio) + ' h trabajadas' : '') + (m.horometro ? ' · horómetro ' + fmtN(m.horometro) + ' h' : '') + '</div>'
       + (m.proximo ? '<div class="px">Próximo: ' + escHtml(m.proximo.tipo) + ' a las ' + fmtN(m.proximo.horas) + ' h (faltan ' + fmtN(m.proximo.faltan) + ' h' + (m.proximo.cuando ? ', aprox. ' + escHtml(m.proximo.cuando) : '') + ')</div>' : '')
