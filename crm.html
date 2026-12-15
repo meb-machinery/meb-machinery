@@ -16008,7 +16008,7 @@ function cjAbrir(id){
     </div>
     <div class="form-group full"><label>Notas (salen en el PDF)</label><textarea id="cj-notas" rows="2" placeholder="Ej: color, medidas especiales, plazo de fabricación">${prosEsc(v.notas||'')}</textarea></div>
   </div>`;
-  document.getElementById('modalFooter').innerHTML = `<button class="btn-secondary" onclick="closeModal()">Cancelar</button><button class="btn-primary" onclick="cjGuardar('${v0?v0.id:''}')">GUARDAR</button>`;
+  document.getElementById('modalFooter').innerHTML = `<button class="btn-secondary" onclick="closeModal()">Cancelar</button><button class="btn-secondary" onclick="cjGuardar('${v0?v0.id:''}', true)">GUARDAR E IMPRIMIR</button><button class="btn-primary" onclick="cjGuardar('${v0?v0.id:''}')">GUARDAR</button>`;
   window._onSave = null;
   document.getElementById('modalOverlay').classList.add('open');
   cjRecalc(autoMat);
@@ -16048,12 +16048,15 @@ function cjVtos(){
   if(!v1.value) v1.value = cjSumarDias(ent, plazo);
   if(gv('cj-forma')==='dos' && !v2.value) v2.value = cjSumarDias(v1.value, 30);
 }
-async function cjGuardar(id){
+async function cjGuardar(id, imprimir){
   const clienteId = gv('cj-cliente');
   if(!clienteId){ showToast('Elegí el cliente','error'); return; }
   const base = cjLeerForm();
   if(!base.items.length){ showToast('Cargá al menos una caja','error'); return; }
   if(base.items.some(it=>!it.precio)){ showToast('Falta el precio de algún modelo','error'); return; }
+  // la ventana del PDF se abre ya (al tocar el botón), si no el navegador la bloquea; se completa cuando el Sheet confirma
+  let w = null;
+  if(imprimir){ w = window.open('', '_blank', 'width=1040,height=900'); if(w) w.document.write('<p style="font-family:Arial;padding:30px;color:#555">Guardando y armando el presupuesto…</p>'); }
   const cl = DB.clientes.find(c=>String(c.id)===String(clienteId)) || {};
   const ant = id ? (DB.ventasCajas||[]).find(x=>x.id===id) : null;
   const v = Object.assign({}, ant||{}, base, { id:id||'', clienteId, cliente:cl.nombre||'', fecha:gv('cj-fecha')||today(), estado:gv('cj-estado'), ocNum:gv('cj-oc'),
@@ -16076,13 +16079,14 @@ async function cjGuardar(id){
   closeModal();
   showToast('Guardando la venta de cajas…','info');
   const r = await writeToSheet({ action:'guardarVentaCaja', row:Object.assign({}, v, { items:v.items }) });
-  if(!r || !r.ok || !r.id){ showToast('⚠️ No se guardó la venta de cajas' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.', 'error'); return; }
+  if(!r || !r.ok || !r.id){ if(w) w.close(); showToast('⚠️ No se guardó la venta de cajas' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.', 'error'); return; }
   v.id = r.id;
   DB.ventasCajas = DB.ventasCajas || [];
   const i = DB.ventasCajas.findIndex(x=>x.id===r.id);
   if(i>=0) DB.ventasCajas[i] = v; else DB.ventasCajas.push(v);
   saveLocal(); updateBadges(); try{ refreshCurrentPage(); }catch(e){}
   showToast(`Venta ${r.id} guardada ✔`, 'success');
+  if(w) cjPDF(r.id, w);
 }
 async function cjCobrar(id){
   const v = (DB.ventasCajas||[]).find(x=>x.id===id); if(!v) return;
@@ -16125,55 +16129,163 @@ function cjConfigGuardar(){
   showToast(n ? 'Precios y costos guardados ✔' : 'Sin cambios', n ? 'success' : '');
 }
 
-// ── PDF del presupuesto de cajas (sin costos ni ganancia) ─────────────────
-function cjPDF(id){
-  const v = (DB.ventasCajas||[]).find(x=>x.id===id); if(!v) return;
+// ── PDF del presupuesto de cajas — mismo diseño que el presupuesto de trabajos, sin emojis (sin costos ni ganancia) ──
+// w: ventana ya abierta (para "Guardar e imprimir": se abre al tocar el botón, así el navegador no la bloquea).
+function cjPDF(id, w){
+  const v = (DB.ventasCajas||[]).find(x=>x.id===id);
+  if(!v){ if(w) w.close(); return; }
   const c = cjCalc(v);
   const cl = DB.clientes.find(x=>String(x.id)===String(v.clienteId)) || { nombre:v.cliente };
   const LOGO = typeof MEB_LOGO_PDF_B64!=='undefined' ? MEB_LOGO_PDF_B64 : '';
   const FIRMA = typeof MEB_FIRMA_B64!=='undefined' ? MEB_FIRMA_B64 : '';
-  const e = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const e = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const m = n => '$' + Math.round(n).toLocaleString('es-AR');
-  const fIva = v.ivaModo==='mas' ? 1.21 : 1;
+  const fecha = cjF(v.fecha || today());
   const vence = cjF(cjSumarDias(v.fecha||today(), 15));
-  const filas = c.items.map((it,i)=>`<tr><td>${i+1}</td><td contenteditable="true">${e(it.nombre||'Caja de herramientas MEB')}</td><td style="text-align:center">${it.cant}</td><td style="text-align:right">${m(it.precio)}</td><td style="text-align:right">${m(it.cant*it.precio)}</td></tr>`).join('');
+  const estados = { presupuesto:'Pendiente de aprobación', confirmada:'Aprobado — en fabricación', entregada:'Entregado', rechazada:'No aprobado', cancelada:'Cancelado' };
+  const filas = c.items.map((it,i)=>`<tr><td class="num-col">${i+1}</td><td contenteditable="true">${e(it.nombre||'Caja de herramientas MEB')}</td><td>Producto</td><td class="cant-col">${it.cant}</td><td class="precio-col">${m(it.precio)}</td><td class="sub-col">${m(it.cant*it.precio)}</td></tr>`).join('');
   const totales = v.ivaModo==='mas'
-    ? `<div class="tr"><span>Subtotal</span><span>${m(c.base)}</span></div><div class="tr"><span>IVA 21%</span><span>${m(c.base*0.21)}</span></div><div class="tr main"><span>TOTAL</span><span>${m(c.total)}</span></div>`
-    : `<div class="tr main"><span>TOTAL${v.ivaModo==='incluido'?' (IVA incluido)':''}</span><span>${m(c.total)}</span></div>`;
-  const pago = v.formaPago==='dos'
-    ? `<tr><td>Opción 1 — Un pago a ${v.plazoDias} días de la entrega</td><td style="text-align:right">${m(c.total)}</td></tr>
-       <tr><td>Opción 2 — Dos cuotas: a ${v.plazoDias} y ${v.plazoDias+30} días de la entrega (2ª cuota +${v.recargoPct}%)</td><td style="text-align:right">${m(c.c1)} + ${m(c.c2)}</td></tr>`
-    : `<tr><td>Un pago a ${v.plazoDias} días de la entrega</td><td style="text-align:right">${m(c.total)}</td></tr>`;
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Presupuesto ${e(v.id)} - ${e(cl.nombre)}</title><style>
-    body{font-family:Arial,Helvetica,sans-serif;color:#1A1A1A;max-width:800px;margin:0 auto;padding:28px;font-size:13px}
-    .no-print{margin-bottom:16px;display:flex;gap:8px}.no-print button{padding:8px 14px;border:none;border-radius:4px;font-weight:700;cursor:pointer}
-    .header{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #F4B400;padding-bottom:14px}.header img{max-height:70px}
-    .emp{text-align:right;font-size:11px;color:#555;line-height:1.5}.emp b{font-size:14px;color:#1A1A1A}
-    h1{font-size:22px;letter-spacing:2px;margin:20px 0 4px}h1 small{font-size:12px;color:#999;font-weight:400;letter-spacing:0}
-    .vto{display:inline-block;background:#fff3cd;border:1px solid #ffc107;border-radius:4px;padding:4px 10px;font-size:11px;color:#856404;font-weight:700;margin-bottom:16px}
-    .box{border:1px solid #e0e0e0;border-radius:6px;margin-bottom:16px;overflow:hidden}.box .t{background:#1A1A1A;color:#F4B400;font-size:10px;font-weight:700;letter-spacing:2px;padding:7px 12px;text-transform:uppercase}
-    .box .b{padding:10px 12px;line-height:1.7}table{width:100%;border-collapse:collapse}th{background:#f5f5f5;font-size:10px;text-transform:uppercase;letter-spacing:1px;padding:8px;text-align:left}
-    td{padding:8px;border-top:1px solid #eee}.tot{display:flex;justify-content:flex-end;margin-bottom:16px}.tot>div{min-width:280px}
-    .tr{display:flex;justify-content:space-between;padding:5px 10px}.tr.main{background:#F4B400;font-weight:700;font-size:16px;border-radius:4px;margin-top:4px}
-    .firmas{display:grid;grid-template-columns:1fr 1fr;gap:60px;margin-top:40px;text-align:center;font-size:10px;color:#888;text-transform:uppercase;letter-spacing:2px}
-    .firmas .l{border-top:2px solid #1A1A1A;margin-bottom:6px}.firmas b{display:block;color:#1A1A1A;font-size:12px;letter-spacing:0;text-transform:none;margin-top:4px}
-    [contenteditable]{outline:none}@media print{.no-print{display:none}body{padding:10px}}
-  </style></head><body>
-  <div class="no-print"><button style="background:#F4B400" onclick="window.print()">🖨 IMPRIMIR / PDF</button><button style="background:#eee" onclick="window.close()">✕ Cerrar</button><span style="font-size:11px;color:#888;align-self:center">Podés tocar cualquier texto para ajustarlo antes de imprimir (no cambia la venta en el CRM).</span></div>
-  <div class="header"><img src="${LOGO}" alt="MEB"/><div class="emp"><b>MEB MACHINERY SOLUTIONS</b><br>CUIT: 20-36661774-5<br>mebmachinerysolutions@gmail.com<br>+54 11 3392-3254</div></div>
-  <h1>PRESUPUESTO <small>N° ${e(v.id)} · ${cjF(v.fecha)}</small></h1>
-  <div class="vto" contenteditable="true">⏰ VÁLIDO HASTA: ${vence}</div>
-  <div class="box"><div class="t">Cliente</div><div class="b" contenteditable="true"><b>${e(cl.empresa||cl.nombre)}</b>${cl.empresa&&cl.empresa!==cl.nombre?'<br>'+e(cl.nombre):''}${cl.cuit?'<br>CUIT: '+e(cl.cuit):''}${cl.zona?'<br>'+e(cl.zona):''}${v.ocNum?'<br>Orden de compra: '+e(v.ocNum):''}</div></div>
-  <div class="box"><div class="t">Detalle</div><table><thead><tr><th>#</th><th>Descripción</th><th style="text-align:center">Cant.</th><th style="text-align:right">P. unitario${v.ivaModo==='mas'?' (sin IVA)':''}</th><th style="text-align:right">Subtotal</th></tr></thead><tbody>${filas}</tbody></table></div>
-  <div class="tot"><div>${totales}</div></div>
-  <div class="box"><div class="t">Forma de pago</div><table><tbody>${pago}</tbody></table><div class="b" style="font-size:11px;color:#777" contenteditable="true">Pago por transferencia o echeq. Los plazos se cuentan desde la fecha de entrega y factura.</div></div>
-  ${v.notas?`<div class="box"><div class="t">Notas</div><div class="b" contenteditable="true">${e(v.notas).replace(/\n/g,'<br>')}</div></div>`:''}
-  <div class="box"><div class="t">Condiciones</div><div class="b" contenteditable="true">Fabricación propia en chapa plegada, con manijas y guías telescópicas.<br>Plazo de fabricación: a coordinar al confirmar.<br>Validez del presupuesto: 15 días corridos.${v.ivaModo==='c'?'':'<br>Precios en pesos argentinos.'}</div></div>
-  <div class="firmas"><div><div style="height:90px"></div><div class="l"></div>Firma del cliente<b contenteditable="true">${e(cl.nombre)}</b></div><div><div style="height:90px;display:flex;align-items:flex-end;justify-content:center">${FIRMA?`<img src="${FIRMA}" style="max-height:90px"/>`:''}</div><div class="l"></div>MEB Machinery Solutions<b>Marcos Bellando</b></div></div>
+    ? `<div class="total-row"><span>Subtotal (sin IVA)</span><span>${m(c.base)}</span></div><div class="total-row"><span>IVA 21%</span><span>${m(c.base*0.21)}</span></div><div class="total-row main"><span>TOTAL</span><span>${m(c.total)}</span></div>`
+    : `<div class="total-row"><span>${c.cant} caja${c.cant===1?'':'s'} de herramientas</span><span>${m(c.base)}</span></div><div class="total-row main"><span>TOTAL</span><span>${m(c.total)}</span></div>`
+      + (v.ivaModo==='incluido' ? '<div class="total-row" style="margin-top:6px"><span>IVA incluido</span><span></span></div>' : '');
+  const pagos = v.formaPago==='dos'
+    ? `<tr><td>Un pago a ${v.plazoDias} días de la entrega</td><td class="precio-col">${m(c.total)}</td></tr>
+       <tr><td>Dos cuotas: a ${v.plazoDias} y a ${v.plazoDias+30} días de la entrega (recargo del ${v.recargoPct}% sobre la segunda)</td><td class="precio-col">${m(c.c1)} + ${m(c.c2)}<div style="font-size:10px;color:#888">Total ${m(c.c1+c.c2)}</div></td></tr>`
+    : `<tr><td>Un pago a ${v.plazoDias} días de la entrega</td><td class="precio-col">${m(c.total)}</td></tr>`;
+  const plazoTxt = v.formaPago==='dos'
+    ? `dentro de los ${v.plazoDias} (${v.plazoDias}) días corridos posteriores a la entrega de las cajas y de la factura correspondiente; en caso de optar por la modalidad en dos cuotas, la primera vencerá a los ${v.plazoDias} días y la segunda a los ${v.plazoDias+30} días corridos desde esa misma fecha, con el recargo financiero indicado en las Opciones de Pago.`
+    : `dentro de los ${v.plazoDias} (${v.plazoDias}) días corridos posteriores a la entrega de las cajas y de la factura correspondiente.`;
+  const tel = String(cl.telefono||'').replace(/\D/g,'');
+  const msj = `Hola${cl.nombre?' '+cl.nombre.split(' ')[0]:''}, te envío el presupuesto N° ${v.id} de ${c.cant} caja${c.cant===1?'':'s'} de herramientas MEB por ${m(c.total)}${v.ivaModo==='mas'?' (IVA incluido en el total)':''}. Cualquier consulta, quedo a disposición. Marcos Bellando — MEB Machinery Solutions`;
+  const css = '*{margin:0;padding:0;box-sizing:border-box}'
+    + 'body{font-family:Arial,sans-serif;font-size:13px;color:#1A1A1A;background:#fff;padding:36px;max-width:960px;margin:0 auto}'
+    + '.no-print{margin-bottom:20px;display:flex;gap:8px;flex-wrap:wrap;padding:12px 14px;background:#f5f5f5;border-radius:6px;border-left:4px solid #F4B400;align-items:center}'
+    + '.no-print button{padding:8px 16px;font-weight:700;font-size:12px;border-radius:6px;cursor:pointer;border:none;letter-spacing:.5px}'
+    + '.btn-imp{background:#F4B400;color:#1A1A1A}.btn-wa{background:#25d366;color:#fff}.btn-mail{background:#003B70;color:#fff}'
+    + '.btn-save{background:#1A1A1A;color:#F4B400;border:2px solid #F4B400!important}.btn-close{background:#555;color:#fff}'
+    + '.tip{font-size:11px;color:#888;flex:1;min-width:180px}'
+    + '.header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px;padding-bottom:14px;border-bottom:3px solid #F4B400}'
+    + '.logo img{height:60px}.empresa-info{text-align:right;font-size:12px;color:#555;line-height:1.8}'
+    + '.empresa-info strong{font-size:15px;color:#1A1A1A;display:block;letter-spacing:1px}'
+    + '.titulo-doc{background:#1A1A1A;color:#F4B400;padding:12px 20px;font-size:22px;font-weight:900;letter-spacing:3px;display:flex;justify-content:space-between;align-items:center;border-radius:4px 4px 0 0}'
+    + '.estado-bar{background:#F4B400;padding:6px 20px;margin-bottom:22px;display:flex;justify-content:space-between;align-items:center;border-radius:0 0 4px 4px}'
+    + '.estado-bar span{font-size:11px;font-weight:700;letter-spacing:1px;color:#1A1A1A;text-transform:uppercase}'
+    + '.vencimiento{background:#fff3cd;border:1px solid #ffc107;border-radius:4px;padding:5px 12px;font-size:11px;color:#856404;font-weight:700}'
+    + '.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:22px}'
+    + '.seccion{border:1px solid #e0e0e0;border-radius:6px;overflow:hidden}'
+    + '.seccion-titulo{background:#F4B400;color:#1A1A1A;font-weight:700;font-size:10px;letter-spacing:2px;padding:7px 14px;text-transform:uppercase}'
+    + '.seccion-body{padding:14px}.campo{margin-bottom:8px;font-size:12px}'
+    + '.campo label{color:#999;font-size:10px;text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:2px}'
+    + '.campo span{font-weight:600;color:#1A1A1A;font-size:13px;display:inline-block;min-width:80px;min-height:18px}'
+    + '.detalle-wrap{border:1px solid #e0e0e0;border-radius:6px;overflow:hidden;margin-bottom:20px}'
+    + '.detalle-titulo{background:#F4B400;color:#1A1A1A;font-weight:700;font-size:10px;letter-spacing:2px;padding:9px 14px;text-transform:uppercase}'
+    + 'table{width:100%;border-collapse:collapse}thead tr{background:#1A1A1A}'
+    + 'th{color:#F4B400;font-size:10px;text-transform:uppercase;letter-spacing:1px;padding:9px 10px;text-align:left}'
+    + 'th.num-col{width:36px}th.cant-col{width:70px;text-align:center}th.precio-col{width:150px;text-align:right}th.sub-col{width:140px;text-align:right}'
+    + 'td{padding:9px 10px;border-bottom:1px solid #f0f0f0;font-size:12px;vertical-align:middle}'
+    + 'td.num-col{color:#bbb;font-size:11px;text-align:center}td.cant-col{text-align:center}td.precio-col{text-align:right}td.sub-col{text-align:right;font-weight:700}'
+    + 'td[contenteditable]:focus{outline:2px dashed #F4B400;background:rgba(244,180,0,0.06)}'
+    + '.total-section{display:flex;justify-content:flex-end;margin-bottom:22px}'
+    + '.total-box{border:2px solid #F4B400;border-radius:8px;padding:16px 22px;min-width:300px}'
+    + '.total-row{display:flex;justify-content:space-between;font-size:12px;color:#888;margin-bottom:5px}'
+    + '.total-row.main{border-top:1px solid #e0e0e0;padding-top:10px;margin-top:6px;font-size:22px;font-weight:900;color:#1A1A1A}'
+    + '.notas-box{background:#fffdf0;border-left:4px solid #F4B400;padding:14px;margin-bottom:20px;font-size:12px;color:#555;border-radius:0 4px 4px 0;min-height:50px;outline:none;white-space:pre-wrap}'
+    + '.notas-box:empty:before{content:"Agregar notas, condiciones especiales o aclaraciones...";color:#bbb}'
+    + '.condiciones{background:#f8f8f8;border:1px solid #e0e0e0;border-radius:6px;padding:14px;margin-bottom:22px}'
+    + '.condiciones-titulo{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:2px;color:#888;margin-bottom:10px}'
+    + '.cond-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.cond-item{font-size:12px;color:#555}'
+    + '.cond-item::before{content:"✓  ";color:#F4B400;font-weight:700}'
+    + '.condiciones-pago-legal{background:#f4f8fb;border:1px solid #cfe0ec;border-left:4px solid #003B70;border-radius:0 6px 6px 0;padding:14px 16px;margin-bottom:22px}'
+    + '.condiciones-pago-legal .condiciones-titulo{color:#003B70}'
+    + '.condiciones-pago-legal p{font-size:11px;color:#333;line-height:1.6;margin:0 0 8px 0}.condiciones-pago-legal p:last-child{margin-bottom:0}'
+    + '.firmas{display:grid;grid-template-columns:1fr 1fr;gap:60px;margin-top:36px}.firma-box{text-align:center}'
+    + '.firma-linea{border-top:2px solid #1A1A1A;margin-bottom:8px;margin-top:8px}'
+    + '.firma-label{font-size:10px;color:#888;text-transform:uppercase;letter-spacing:2px}'
+    + '.firma-nombre{font-size:12px;font-weight:700;color:#1A1A1A;margin-top:4px}'
+    + '.footer{margin-top:24px;padding-top:12px;border-top:1px solid #e0e0e0;display:flex;justify-content:space-between;font-size:10px;color:#aaa}'
+    + '[contenteditable]{color:#1A1A1A;outline:none}'
+    + '@media print{.no-print{display:none!important}body{padding:20px}.notas-box:empty{display:none!important}'
+    + '.detalle-wrap,.total-section,.condiciones,.condiciones-pago-legal,.firmas{break-inside:avoid;page-break-inside:avoid}}';
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Presupuesto N° ${e(v.id)} — MEB Machinery Solutions</title><style>${css}</style></head><body>
+  <div class="no-print">
+    <button class="btn-imp" onclick="window.print()">IMPRIMIR / PDF</button>
+    <button class="btn-wa" onclick="envWA()">WHATSAPP</button>
+    <button class="btn-mail" onclick="envMail()">MAIL</button>
+    <button class="btn-save" onclick="guardar()">GUARDAR</button>
+    <button class="btn-close" onclick="window.close()">CERRAR</button>
+    <span class="tip">Podés tocar cualquier texto para ajustarlo. Guardar sincroniza las notas con el CRM. Para cambiar cantidades, precios o forma de pago, editá la venta en el CRM.</span>
+  </div>
+  <div class="header"><div class="logo"><img src="${LOGO}" alt="MEB"/></div>
+    <div class="empresa-info"><strong>MEB MACHINERY SOLUTIONS</strong><span>Servicio técnico especializado en maquinaria pesada</span><br>
+    <span style="font-size:11px;color:#888;letter-spacing:.3px">CUIT: 20-36661774-5</span><br><span>mebmachinerysolutions@gmail.com</span><br><span>+54 11 3392-3254</span></div></div>
+  <div class="titulo-doc">PRESUPUESTO <span style="font-size:13px;color:#aaa;font-weight:400">N° ${e(v.id)} &middot; ${fecha}</span></div>
+  <div class="estado-bar"><span contenteditable="true">ESTADO: ${e(estados[v.estado]||'')}</span><span class="vencimiento" contenteditable="true">VÁLIDO HASTA: ${vence}</span></div>
+  <div class="grid-2">
+    <div class="seccion"><div class="seccion-titulo">Datos del cliente</div><div class="seccion-body">
+      <div class="campo"><label>Empresa / Nombre</label><span contenteditable="true">${e(cl.nombre)}</span></div>
+      <div class="campo"><label>Razón social</label><span contenteditable="true">${e(cl.empresa||cl.nombre)}</span></div>
+      <div class="campo"><label>CUIT</label><span contenteditable="true">${e(cl.cuit||'—')}</span></div>
+      <div class="campo"><label>Condición frente al IVA</label><span contenteditable="true">${e(cl.condicionIva||'—')}</span></div>
+      <div class="campo"><label>Zona</label><span contenteditable="true">${e(cl.zona||'—')}</span></div>
+      <div class="campo"><label>Teléfono</label><span contenteditable="true">${e(cl.telefono||'—')}</span></div>
+      <div class="campo"><label>Email</label><span contenteditable="true">${e(cl.email||'—')}</span></div>
+    </div></div>
+    <div class="seccion"><div class="seccion-titulo">Datos del presupuesto</div><div class="seccion-body">
+      <div class="campo"><label>Nº Presupuesto</label><span>${e(v.id)}</span></div>
+      <div class="campo"><label>Fecha</label><span contenteditable="true">${fecha}</span></div>
+      <div class="campo"><label>Producto</label><span contenteditable="true">Cajas de herramientas de fabricación propia</span></div>
+      <div class="campo"><label>Cantidad</label><span>${c.cant} unidad${c.cant===1?'':'es'}</span></div>
+      <div class="campo"><label>Orden de compra</label><span contenteditable="true">${e(v.ocNum||'—')}</span></div>
+      <div class="campo"><label>Facturación</label><span contenteditable="true">${v.ivaModo==='c'?'Factura C':v.ivaModo==='mas'?'Precios más IVA':'IVA incluido'}</span></div>
+    </div></div>
+  </div>
+  <div class="detalle-wrap"><div class="detalle-titulo">Detalle</div><table>
+    <thead><tr><th class="num-col">#</th><th>Descripción</th><th>Tipo</th><th class="cant-col">Cant.</th><th class="precio-col">P. Unitario${v.ivaModo==='mas'?' (sin IVA)':''}</th><th class="sub-col">Subtotal</th></tr></thead>
+    <tbody>${filas}</tbody></table></div>
+  <div class="total-section"><div class="total-box">${totales}</div></div>
+  <div class="detalle-wrap"><div class="detalle-titulo">Opciones de pago</div><table>
+    <thead><tr><th>Modalidad</th><th class="precio-col">Monto ARS</th></tr></thead><tbody>${pagos}</tbody></table>
+    <div style="padding:9px 14px;font-size:10.5px;color:#888;background:#fafafa;border-top:1px solid #f0f0f0" contenteditable="true">Pago por transferencia bancaria o echeq. Los plazos se cuentan desde la fecha de entrega de las cajas y de la factura.</div></div>
+  <div class="notas-box" id="notasBox" contenteditable="true">${e(v.notas||'')}</div>
+  <div class="condiciones"><div class="condiciones-titulo">Condiciones comerciales</div><div class="cond-grid">
+    <div class="cond-item" contenteditable="true">Validez del presupuesto: 15 días corridos</div>
+    <div class="cond-item" contenteditable="true">Forma de pago: según Opciones de Pago detalladas arriba</div>
+    <div class="cond-item" contenteditable="true">Fabricación propia en chapa plegada, con manijas y guías telescópicas</div>
+    <div class="cond-item" contenteditable="true">Plazo de fabricación y entrega: a coordinar al confirmar</div>
+  </div></div>
+  <div class="condiciones-pago-legal"><div class="condiciones-titulo">Condiciones de pago</div>
+    <p contenteditable="true">El pago del presente presupuesto deberá efectivizarse ${plazoTxt}</p>
+    <p contenteditable="true">Vencido el plazo pactado sin que se hubiera efectivizado el pago total, la mora se producirá de pleno derecho, sin necesidad de interpelación judicial o extrajudicial previa (art. 886 del Código Civil y Comercial de la Nación), devengando un interés moratorio equivalente a la Tasa de Interés Moratorio (TIM) publicada por el Banco Central de la República Argentina conforme al art. 768, inciso c), del Código Civil y Comercial de la Nación.</p>
+    <p contenteditable="true">Toda modificación a las presentes condiciones de pago (modalidad, plazo o recargo) requerirá acuerdo expreso y por escrito entre las partes, no siendo válida la mera tolerancia o práctica reiterada como modificación tácita de lo aquí pactado.</p>
+  </div>
+  <div class="firmas">
+    <div class="firma-box"><div style="height:130px;display:flex;align-items:flex-end;justify-content:center;margin-bottom:8px"><span style="color:#ccc;font-size:11px">(espacio para firma)</span></div>
+      <div class="firma-linea"></div><div class="firma-label">Firma del cliente</div><div class="firma-nombre" contenteditable="true">${e(cl.nombre)}</div></div>
+    <div class="firma-box"><div style="height:130px;display:flex;align-items:flex-end;justify-content:center;margin-bottom:8px">${FIRMA?`<img src="${FIRMA}" style="max-height:130px;width:auto;max-width:280px;object-fit:contain;display:block" alt="Firma MEB"/>`:''}</div>
+      <div class="firma-linea"></div><div class="firma-label">MEB Machinery Solutions</div><div class="firma-nombre" contenteditable="true">Marcos Bellando</div></div>
+  </div>
+  <div class="footer"><span>MEB MACHINERY SOLUTIONS &middot; mebmachinerysolutions@gmail.com &middot; +54 11 3392-3254</span><span>Presupuesto N° ${e(v.id)} &middot; ${fecha}</span></div>
+  <script>
+    var MSJ = ${JSON.stringify(msj)}, TEL = ${JSON.stringify(tel)}, MAIL = ${JSON.stringify(cl.email||'')}, ID = ${JSON.stringify(v.id)};
+    function envWA(){ window.open('https://wa.me/' + TEL + '?text=' + encodeURIComponent(MSJ + '\\n\\n(Adjunto el PDF.)'), '_blank'); }
+    function envMail(){ location.href = 'mailto:' + MAIL + '?subject=' + encodeURIComponent('Presupuesto N° ' + ID + ' — MEB Machinery Solutions') + '&body=' + encodeURIComponent(MSJ + '\\n\\nAdjunto el presupuesto en PDF.'); }
+    function guardar(){
+      var notas = document.getElementById('notasBox').innerText.trim();
+      try { if (window.opener && window.opener.cjNotasDesdePDF) { window.opener.cjNotasDesdePDF(ID, notas); alert('Guardado en el CRM.'); return; } } catch (err) {}
+      alert('No se pudo guardar: el CRM está cerrado. Las notas se pueden cargar desde la venta en el CRM.');
+    }
+  <\/script>
   </body></html>`;
-  const w = window.open('', '_blank');
-  if(!w){ showToast('El navegador bloqueó la ventana — permití las ventanas emergentes','error'); return; }
+  if(!w) w = window.open('', '_blank', 'width=1040,height=900');
+  if(!w){ alert('Bloqueador de popups activo. Permití los popups para este sitio.'); return; }
   w.document.open(); w.document.write(html); w.document.close();
+}
+// "Guardar" dentro del PDF: trae las notas editadas a la venta
+function cjNotasDesdePDF(id, notas){
+  const v = (DB.ventasCajas||[]).find(x=>x.id===id); if(!v) return;
+  if(String(v.notas||'') === notas) return;
+  v.notas = notas; saveLocal();
+  writeToSheet({ action:'guardarVentaCaja', row:v }).then(r=>showToast(r&&r.ok?'Notas del presupuesto '+id+' guardadas ✔':'⚠️ No se guardaron las notas — probá de nuevo', r&&r.ok?'success':'error'));
 }
 
 function eliminar(tipo, id) {
