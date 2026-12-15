@@ -1521,13 +1521,16 @@ select option { background:var(--dark); }
       <div class="page-title">CAJAS DE <span>HERRAMIENTAS</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn-secondary" onclick="cjConfig()">⚙️ Precios y costos</button><button class="btn-primary" onclick="cjEditor()">+ PRESUPUESTO DE CAJAS</button></div>
     </div>
+    <div class="filter-tabs" id="cj-vistas" style="margin-bottom:12px"></div>
+    <div id="cj-vista-ventas">
     <div id="cj-avisos"></div>
-    <div class="stats-grid" id="cj-stats" style="margin-bottom:12px"></div>
     <div class="filter-tabs" id="cj-filtros"></div>
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>N°</th><th>CLIENTE</th><th>DETALLE</th><th>TOTAL</th><th>LE QUEDA</th><th>ESTADO</th><th>PAGO</th><th></th></tr></thead>
       <tbody id="cj-tabla"></tbody>
     </table></div></div>
+    </div>
+    <div id="cj-vista-eco" style="display:none"></div>
   </div>
 
   <div class="page" id="page-terciarizado">
@@ -15877,7 +15880,14 @@ function cjCalc(v){
 function cjDetalle(v){ const cfg = cjCfg(); return (v.items||[]).filter(it=>it.cant>0).map(it=>it.cant+'× '+(it.nombre||(cfg[it.modelo]||{}).nombre||it.modelo)).join(' + ') || '—'; }
 function cjVencidasCount(){ return (DB.ventasCajas||[]).reduce((a,v)=>a+cjCalc(v).cuotas.filter(q=>q.vencida).length, 0); }
 
+let _cjVista = 'ventas';
 function renderCajas(){
+  const bv = document.getElementById('cj-vistas');
+  if(bv) bv.innerHTML = [['ventas','Ventas y presupuestos'],['eco','Economía']].map(x=>`<button class="filter-tab ${_cjVista===x[0]?'active':''}" onclick="_cjVista='${x[0]}';renderCajas()">${x[1]}</button>`).join('');
+  const vv = document.getElementById('cj-vista-ventas'), ve = document.getElementById('cj-vista-eco');
+  if(vv) vv.style.display = _cjVista==='eco' ? 'none' : '';
+  if(ve) ve.style.display = _cjVista==='eco' ? '' : 'none';
+  if(_cjVista==='eco'){ renderCajasEconomia(); return; }
   const lista = (DB.ventasCajas||[]).slice().sort((a,b)=>String(b.id).localeCompare(String(a.id)));
   const calc = lista.map(v=>[v, cjCalc(v)]);
   // avisos
@@ -15890,8 +15900,6 @@ function renderCajas(){
   calc.forEach(([v,c])=>{ if(v.estado==='confirmada' && !v.matFecha) av.push(`<div>🧾 <b>${prosEsc(v.cliente)}</b> · ${v.id}: confirmada y todavía sin materiales comprados${v.ocNum?'':' (¿llegó la orden de compra?)'}.</div>`); });
   const elAv = document.getElementById('cj-avisos');
   if(elAv) elAv.innerHTML = av.length ? `<div class="card" style="border-left:4px solid var(--yellow);font-size:12.5px;line-height:1.8;margin-bottom:12px">${av.join('')}</div>` : '';
-  const elSt = document.getElementById('cj-stats');
-  if(elSt) elSt.innerHTML = cjTarjetas(String(new Date().getFullYear()));
   const filtros = [['activas','En curso'],['cobrar','Por cobrar'],['presupuesto','Presupuestos'],['cobradas','Cobradas'],['todas','Todas']];
   const elF = document.getElementById('cj-filtros');
   if(elF) elF.innerHTML = filtros.map(f=>`<button class="filter-tab ${_cjFiltro===f[0]?'active':''}" onclick="_cjFiltro='${f[0]}';renderCajas()">${f[1]}</button>`).join('');
@@ -15918,25 +15926,26 @@ function renderCajas(){
       <td style="font-size:11.5px">${pago}</td>
       <td style="white-space:nowrap">
         ${c.pendiente>0 && v.estado==='entregada' ? `<button class="btn-secondary" style="font-size:10px;padding:3px 7px" title="Registrar el cobro de la próxima cuota" onclick="cjCobrar('${v.id}')">💵</button>` : ''}
-        <button class="btn-secondary" style="font-size:10px;padding:3px 7px" title="Abrir el presupuesto (editar, imprimir, enviar)" onclick="cjEditor('${v.id}')">📄 Presupuesto</button>
-        <button class="btn-secondary" style="font-size:10px;padding:3px 7px" title="Seguimiento: estado, compras, factura, entrega y cobros" onclick="cjSeguimiento('${v.id}')">✏️ Seguimiento</button>
+        <button class="btn-secondary" style="font-size:10px;padding:3px 7px" title="Abrir el presupuesto (editar, imprimir, enviar)" onclick="cjEditor('${v.id}')">Presupuesto</button>
+        <button class="btn-secondary" style="font-size:10px;padding:3px 7px" title="Estado, costos, cuánto le queda, fechas y cobros" onclick="cjEconomiaVenta('${v.id}')">Economía</button>
         <button class="btn-danger" style="font-size:10px;padding:3px 7px" onclick="eliminar('ventasCajas','${v.id}')">✕</button>
       </td></tr>`;
   }).join('') : `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px">No hay ventas de cajas en esta vista.</td></tr>`;
 }
 // Números del año: cuánto se vendió, invirtió y ganó. Se usa en la página de Cajas y en Estadísticas.
 function cjResumen(anio){
-  const r = { cajas:0, ventas:0, facturado:0, neto:0, materiales:0, padre:0, ganancia:0, porCobrar:0, enLaCalle:0, meses:{} };
+  const r = { cajas:0, ventas:0, facturado:0, neto:0, materiales:0, padre:0, ganancia:0, iva:0, ganado:0, porCobrar:0, enLaCalle:0, meses:{} };
   (DB.ventasCajas||[]).forEach(v=>{
     const c = cjCalc(v);
     if(!['confirmada','entregada'].includes(v.estado)) return;
     r.porCobrar += c.pendiente; r.enLaCalle += c.enLaCalle;
     const f = v.fechaEntrega || v.fecha || '';
     if(anio && f.slice(0,4)!==anio) return;
-    r.ventas++; r.cajas += c.cant; r.facturado += c.aCobrar; r.neto += c.neto; r.materiales += c.mat; r.padre += c.padre; r.ganancia += c.ganancia;
+    const ivaN = c.ivaMonto - (c.mat - c.matNeto), ganado = c.aCobrar>0 ? c.ganancia*Math.min(1, c.cobrado/c.aCobrar) : 0;
+    r.ventas++; r.cajas += c.cant; r.facturado += c.aCobrar; r.neto += c.neto; r.materiales += c.mat; r.padre += c.padre; r.ganancia += c.ganancia; r.iva += ivaN; r.ganado += ganado;
     const m = f.slice(0,7) || 'sin fecha';
-    const x = r.meses[m] = r.meses[m] || { cajas:0, facturado:0, materiales:0, padre:0, ganancia:0 };
-    x.cajas += c.cant; x.facturado += c.aCobrar; x.materiales += c.mat; x.padre += c.padre; x.ganancia += c.ganancia;
+    const x = r.meses[m] = r.meses[m] || { cajas:0, facturado:0, materiales:0, padre:0, ganancia:0, iva:0 };
+    x.cajas += c.cant; x.facturado += c.aCobrar; x.materiales += c.mat; x.padre += c.padre; x.ganancia += c.ganancia; x.iva += ivaN;
   });
   return r;
 }
@@ -15964,38 +15973,71 @@ function renderCajasEst(){
     <div style="font-size:11px;color:var(--muted);padding:8px 2px">Cuenta las ventas confirmadas o entregadas, por fecha de entrega (o del presupuesto si todavía no se entregó). La ganancia es sin IVA: lo que queda después de materiales y mano de obra.</div></div>`;
 }
 
-// ── Seguimiento de una venta (lo que pasa después del presupuesto): estado, compras, factura, entrega y cobros ──
-function cjSeguimiento(id){
+// ── ECONOMÍA de una venta: estado, costos, la cuenta completa (cuánto queda), fechas y cobros ──
+function cjSeguimiento(id){ cjEconomiaVenta(id); }
+function cjEconomiaVenta(id){
   const v = (DB.ventasCajas||[]).find(x=>x.id===id); if(!v) return;
   const c = cjCalc(v);
   const f = (lab, idc, val, extra='') => `<div class="form-group"><label>${lab}</label><input id="${idc}" type="date" value="${val||''}" ${extra}/></div>`;
-  document.getElementById('modalTitle').textContent = 'SEGUIMIENTO — ' + v.id + ' · ' + (v.cliente||'');
-  document.getElementById('modalBody').innerHTML = `<div class="form-grid">
-    <div class="form-group"><label>Estado</label><select id="cj-estado">${Object.keys(CJ_ESTADOS).map(k=>`<option value="${k}" ${v.estado===k?'selected':''}>${CJ_ESTADOS[k]}</option>`).join('')}</select></div>
+  const sec = t => `<div class="form-group full" style="margin-top:4px;border-top:1px solid var(--border);padding-top:10px"><label style="color:var(--yellow)">${t}</label></div>`;
+  document.getElementById('modalTitle').textContent = 'ECONOMÍA — ' + v.id + ' · ' + (v.cliente||'');
+  document.getElementById('modalBody').innerHTML = `<div class="form-grid" oninput="cjEcoRecalc()" onchange="cjEcoRecalc()">
+    <div class="form-group"><label>Estado</label><select id="cj-estado" onchange="if(this.value==='entregada'&&!gv('cj-entrega'))document.getElementById('cj-entrega').value=today()">${Object.keys(CJ_ESTADOS).map(k=>`<option value="${k}" ${v.estado===k?'selected':''}>${CJ_ESTADOS[k]}</option>`).join('')}</select></div>
     <div class="form-group"><label>Opción de pago que eligió el cliente</label><select id="cj-forma" onchange="cjSegVtos(true)">
       <option value="unico" ${v.formaPago!=='dos'?'selected':''}>Contado — ${v.plazoDias} días fecha factura (${fmtMonto(cjCalc(Object.assign({},v,{formaPago:'unico'})).aCobrar)})</option>
       <option value="dos" ${v.formaPago==='dos'?'selected':''}>2 cuotas — ${v.plazoDias} y ${v.plazoDias+30} días (+${v.recargoPct}%) (${fmtMonto(cjCalc(Object.assign({},v,{formaPago:'dos'})).aCobrar)})</option></select></div>
     <div class="form-group"><label>N° de orden de compra</label><input id="cj-oc" value="${prosEsc(v.ocNum||'')}" placeholder="Si la empresa manda OC"/></div>
+    ${sec('COSTOS')}
+    <div class="form-group"><label>Materiales — total (chapa, plegado, manijas, guías)</label><input id="cj-mat" inputmode="decimal" class="in-monto" value="${fmtMontoAR(v.costoMateriales||0)}"/></div>
+    <div class="form-group"><label>Mano de obra (padre) — total</label><input id="cj-padre" inputmode="decimal" class="in-monto" value="${fmtMontoAR(v.costoPadre||0)}"/></div>
+    <div class="form-group full" style="display:${v.ivaModo==='c'?'none':''}"><label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="cj-fa" ${v.matFacturaA?'checked':''} style="width:16px;height:16px"/> Los materiales se compran con factura A (su IVA se descuenta)</label></div>
+    <div class="form-group full"><div id="cj-res" style="background:rgba(244,180,0,0.08);border:1px solid var(--yellow);border-radius:6px;padding:10px 12px;font-size:12.5px;line-height:1.7"></div></div>
+    ${sec('FECHAS Y COBROS')}
     ${f('Materiales comprados el','cj-matf',v.matFecha)}
     ${f('Pagado al padre el','cj-padref',v.padreFecha)}
     ${f('Entregada el','cj-entrega',v.fechaEntrega)}
     ${f('Facturada el (desde acá corre el plazo)','cj-factura',v.fechaFactura,'onchange="cjSegVtos(false)"')}
     ${f('Vence el pago / la 1ª cuota','cj-vto1',v.vto1)}
     ${f('Cobrado (1er pago) el','cj-c1f',v.cobro1Fecha)}
-    <div class="form-group"><label>Monto cobrado (1er pago)</label><input id="cj-c1m" inputmode="decimal" class="in-monto" value="${v.cobro1Monto?fmtMontoAR(v.cobro1Monto):''}" placeholder="vacío = ${fmtMonto(c.c1)}"/></div>
+    <div class="form-group"><label>Monto cobrado (1er pago)</label><input id="cj-c1m" inputmode="decimal" class="in-monto" value="${v.cobro1Monto?fmtMontoAR(v.cobro1Monto):''}" placeholder="vacío = el de la cuota"/></div>
     <div class="cj-dos" style="display:${v.formaPago==='dos'?'contents':'none'}">
     ${f('Vence la 2ª cuota','cj-vto2',v.vto2)}
     ${f('Cobrada la 2ª cuota el','cj-c2f',v.cobro2Fecha)}
     <div class="form-group"><label>Monto cobrado (2ª cuota)</label><input id="cj-c2m" inputmode="decimal" class="in-monto" value="${v.cobro2Monto?fmtMontoAR(v.cobro2Monto):''}" placeholder="vacío = el de la cuota"/></div>
     </div>
-    <div class="form-group full" style="font-size:11px;color:var(--muted)">Al marcarla "Entregada", la caja queda registrada en la ficha del cliente y en su Mi Flota. Para cambiar cantidades, precios, costos o textos, abrí el presupuesto.</div>
+    <div class="form-group full" style="font-size:11px;color:var(--muted)">Para una venta vieja: poné la fecha real en el presupuesto y acá las fechas de entrega, factura y cobros. Al marcarla "Entregada", la caja queda en la ficha del cliente y en su Mi Flota.</div>
   </div>`;
   document.getElementById('modalFooter').innerHTML = `<button class="btn-secondary" onclick="closeModal()">Cancelar</button><button class="btn-secondary" onclick="closeModal();cjEditor('${v.id}')">ABRIR PRESUPUESTO</button><button class="btn-primary" onclick="cjGuardarSeg('${v.id}')">GUARDAR</button>`;
-  window._onSave = null;
+  window._onSave = null; window._cjEcoId = id;
   document.getElementById('modalOverlay').classList.add('open');
+  cjEcoRecalc();
+}
+function cjEcoLeer(){
+  const ant = (DB.ventasCajas||[]).find(x=>x.id===window._cjEcoId); if(!ant) return null;
+  const dos = gv('cj-forma')==='dos';
+  return Object.assign({}, ant, { estado:gv('cj-estado'), formaPago:dos?'dos':'unico', ocNum:gv('cj-oc'),
+    costoMateriales:leerMontoAR(gv('cj-mat')), costoPadre:leerMontoAR(gv('cj-padre')), matFacturaA:!!(document.getElementById('cj-fa')||{}).checked,
+    matFecha:gv('cj-matf'), padreFecha:gv('cj-padref'), fechaEntrega:gv('cj-entrega'), fechaFactura:gv('cj-factura'),
+    vto1:gv('cj-vto1'), cobro1Fecha:gv('cj-c1f'), cobro1Monto:leerMontoAR(gv('cj-c1m')),
+    vto2:dos?gv('cj-vto2'):'', cobro2Fecha:dos?gv('cj-c2f'):'', cobro2Monto:dos?leerMontoAR(gv('cj-c2m')):0 });
+}
+function cjEcoRecalc(){
+  const el = document.getElementById('cj-res'); if(!el) return;
+  const v = cjEcoLeer(); if(!v) return;
+  el.innerHTML = cjAclaracion(v);
+}
+// La cuenta completa de una venta, en palabras. Se usa en Economía.
+function cjAclaracion(v){
+  const c = cjCalc(v), min = cjCfg().margenMin;
+  if(!c.cant && !c.aCobrar) return 'Esta venta no tiene cajas cargadas.';
+  return `<b>El cliente paga: ${fmtMonto(c.aCobrar)}</b> (${v.formaPago==='dos' ? `2 cuotas: ${fmtMonto(c.c1)} a ${v.plazoDias} días + ${fmtMonto(c.c2)} a ${v.plazoDias+30} días` : `contado a ${v.plazoDias} días fecha factura`})
+    <br>${v.ivaModo!=='c' ? `IVA para ARCA: ${fmtMonto(c.ivaMonto)}${v.matFacturaA ? ' (menos ' + fmtMonto(c.mat-c.matNeto) + ' del IVA de los materiales)' : ''} · ` : 'Factura C: no hay IVA para pagar · '}Materiales ${fmtMonto(c.mat)} · Padre ${fmtMonto(c.padre)}
+    <br><b style="color:${c.margen<min?'var(--red)':'var(--green)'}">Le queda a MEB: ${fmtMonto(c.ganancia)} (${c.margen.toFixed(0)}%${c.cant ? ' · ' + fmtMonto(c.ganancia/c.cant) + ' por caja' : ''})</b>
+    ${c.cobrado ? `<br>Cobrado hasta hoy: ${fmtMonto(c.cobrado)} · falta cobrar ${fmtMonto(Math.max(0,c.aCobrar-c.cobrado))}` : ''}
+    ${c.margen<min ? `<br><span style="color:var(--red)">Por debajo del margen mínimo (${min}%). ${v.ivaModo==='incluido'?'Probá cotizar "más IVA": las empresas Responsables Inscriptas recuperan ese 21%.':'Revisá el precio o los costos.'}</span>` : ''}`;
 }
 function cjSegVtos(soloForma){
-  const v = (DB.ventasCajas||[]).find(x=>document.getElementById('modalTitle').textContent.includes(x.id)) || {};
+  const v = (DB.ventasCajas||[]).find(x=>x.id===window._cjEcoId) || {};
   const dos = gv('cj-forma')==='dos';
   document.querySelectorAll('.cj-dos').forEach(el=>el.style.display = dos ? 'contents' : 'none');
   if(soloForma) return;
@@ -16005,21 +16047,73 @@ function cjSegVtos(soloForma){
   if(dos) v2.value = cjSumarDias(v1.value, 30);
 }
 async function cjGuardarSeg(id){
-  const ant = (DB.ventasCajas||[]).find(x=>x.id===id); if(!ant) return;
-  const dos = gv('cj-forma')==='dos';
-  const v = Object.assign({}, ant, { estado:gv('cj-estado'), formaPago:dos?'dos':'unico', ocNum:gv('cj-oc'), matFecha:gv('cj-matf'), padreFecha:gv('cj-padref'),
-    fechaEntrega:gv('cj-entrega'), fechaFactura:gv('cj-factura'), vto1:gv('cj-vto1'), cobro1Fecha:gv('cj-c1f'), cobro1Monto:leerMontoAR(gv('cj-c1m')),
-    vto2:dos?gv('cj-vto2'):'', cobro2Fecha:dos?gv('cj-c2f'):'', cobro2Monto:dos?leerMontoAR(gv('cj-c2m')):0 });
+  const v = cjEcoLeer(); if(!v) return;
   if(v.estado==='entregada' && !v.fechaEntrega) v.fechaEntrega = today();
   if(v.fechaFactura && !v.vto1) v.vto1 = cjSumarDias(v.fechaFactura, v.plazoDias||30);
-  if(dos && v.vto1 && !v.vto2) v.vto2 = cjSumarDias(v.vto1, 30);
+  if(v.formaPago==='dos' && v.vto1 && !v.vto2) v.vto2 = cjSumarDias(v.vto1, 30);
   cjRegistrarEntrega(v);
   closeModal();
   const r = await writeToSheet({ action:'guardarVentaCaja', row:v });
-  if(!r || !r.ok){ showToast('⚠️ No se guardó el seguimiento' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.', 'error'); return; }
+  if(!r || !r.ok){ showToast('⚠️ No se guardó' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.', 'error'); return; }
   const i = DB.ventasCajas.findIndex(x=>x.id===id); if(i>=0) DB.ventasCajas[i] = v;
   saveLocal(); updateBadges(); try{ refreshCurrentPage(); }catch(e){}
   showToast(`${id} actualizada ✔`, 'success');
+}
+
+// ── Vista ECONOMÍA de la página de Cajas: tarjetas, gráficos y la cuenta de cada venta ──
+let _cjAnio = String(new Date().getFullYear());
+function renderCajasEconomia(){
+  const el = document.getElementById('cj-vista-eco'); if(!el) return;
+  const anios = [...new Set((DB.ventasCajas||[]).map(v=>(v.fechaEntrega||v.fecha||'').slice(0,4)).filter(Boolean).concat([String(new Date().getFullYear())]))].sort().reverse();
+  if(!anios.includes(_cjAnio)) _cjAnio = anios[0];
+  const r = cjResumen(_cjAnio);
+  const ventas = (DB.ventasCajas||[]).filter(v=>['confirmada','entregada'].includes(v.estado) && (v.fechaEntrega||v.fecha||'').slice(0,4)===_cjAnio)
+    .sort((a,b)=>String(b.fechaEntrega||b.fecha).localeCompare(String(a.fechaEntrega||a.fecha)));
+  const t = (val, lab, sub, col) => `<div class="stat-card ${col}"><div class="stat-val" style="font-size:22px">${val}</div><div class="stat-label">${lab}</div><div class="stat-sub">${sub}</div></div>`;
+  el.innerHTML = `
+    <div class="filter-tabs" style="margin-bottom:10px">${anios.map(a=>`<button class="filter-tab ${a===_cjAnio?'active':''}" onclick="_cjAnio='${a}';renderCajasEconomia()">${a}</button>`).join('')}</div>
+    <div class="stats-grid" style="margin-bottom:12px">
+      ${t(fmtMonto(r.ganado), 'Ganado (ya cobrado)', 'la parte de la ganancia que ya entró', 'green')}
+      ${t(fmtMonto(r.ganancia), 'Ganancia del año', (r.neto>0?(r.ganancia/r.neto*100).toFixed(0)+'% de margen · ':'')+r.cajas+' cajas · sin IVA', 'yellow')}
+      ${t(fmtMonto(r.ganancia - r.ganado), 'Ganancia por cobrar', 'lo que todavía tiene que entrar de esa ganancia', 'orange')}
+      ${t(fmtMonto(r.porCobrar), 'Por cobrar', 'cuotas pendientes de todas las ventas', 'red')}
+      ${t(fmtMonto(r.enLaCalle), 'Plata de Emma puesta', 'materiales y mano de obra pagados que todavía no volvieron', 'blue')}
+      ${t(fmtMonto(r.materiales + r.padre), 'Invertido en el año', 'materiales ' + fmtMonto(r.materiales) + ' · padre ' + fmtMonto(r.padre), 'blue')}
+    </div>
+    <div class="charts-grid" style="display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-bottom:12px">
+      <div class="card"><div class="card-header"><span class="card-title">MES A MES — A DÓNDE VA LO QUE SE COBRA</span></div><div style="height:260px"><canvas id="cjChMes"></canvas></div></div>
+      <div class="card"><div class="card-header"><span class="card-title">CADA $100 QUE PAGA EL CLIENTE</span></div><div style="height:260px"><canvas id="cjChTorta"></canvas></div></div>
+    </div>
+    <div class="card"><div class="card-header"><span class="card-title">LA CUENTA DE CADA VENTA</span></div>
+      <div class="table-wrap"><table><thead><tr><th>N°</th><th>CLIENTE</th><th>CAJAS</th><th>COBRA</th><th>MATERIALES</th><th>PADRE</th><th>IVA</th><th>LE QUEDA</th><th>COBRADO</th><th>FALTA</th><th></th></tr></thead><tbody>
+      ${ventas.length ? ventas.map(v=>{ const c = cjCalc(v); return `<tr>
+        <td><b>${v.id}</b><div style="font-size:10px;color:var(--muted)">${cjF(v.fechaEntrega||v.fecha)}</div></td><td>${prosEsc(v.cliente)}</td><td>${c.cant}</td>
+        <td>${fmtMonto(c.aCobrar)}</td><td>${fmtMonto(c.mat)}</td><td>${fmtMonto(c.padre)}</td><td>${v.ivaModo==='c'?'—':fmtMonto(c.ivaMonto-(c.mat-c.matNeto))}</td>
+        <td style="color:${c.margen<cjCfg().margenMin?'var(--red)':'var(--green)'}"><b>${fmtMonto(c.ganancia)}</b> <span style="font-size:10px">${c.margen.toFixed(0)}%</span></td>
+        <td>${fmtMonto(c.cobrado)}</td><td style="color:${c.cuotas.some(q=>q.vencida)?'var(--red)':'inherit'}">${fmtMonto(c.pendiente)}</td>
+        <td><button class="btn-secondary" style="font-size:10px;padding:3px 7px" onclick="cjEconomiaVenta('${v.id}')">Ver cuenta</button></td></tr>`; }).join('')
+        : '<tr><td colspan="11" style="text-align:center;color:var(--muted);padding:20px">Todavía no hay ventas confirmadas o entregadas en ' + _cjAnio + '.</td></tr>'}
+      </tbody></table></div>
+      <div style="font-size:11px;color:var(--muted);padding:10px 2px;line-height:1.6"><b>Cómo se calcula:</b> "Le queda" es lo que paga el cliente, menos el IVA que va a ARCA (si se factura con IVA), menos materiales y mano de obra del padre.
+        Con factura C (monotributo) no hay IVA. Si los materiales se compran con factura A, su IVA se descuenta del que hay que pagar.
+        "Ganado" es la parte de esa ganancia que ya se cobró. "Plata de Emma puesta" es lo que se pagó de materiales y mano de obra y todavía no volvió con los cobros.
+        Cuenta las ventas confirmadas o entregadas, por fecha de entrega (o del presupuesto si todavía no se entregó).</div>
+    </div>`;
+  if(typeof Chart==='undefined') return;
+  ['cjChMes','cjChTorta'].forEach(k=>{ if(charts[k]){ try{ charts[k].destroy(); }catch(e){} delete charts[k]; } });
+  const meses = Object.keys(r.meses).sort();
+  const nomMes = m => { const p = m.split('-'); return p.length===2 ? ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'][+p[1]-1] : m; };
+  const ds = (label, k, color) => ({ label, data:meses.map(m=>Math.round(r.meses[m][k])), backgroundColor:color, stack:'s' });
+  charts.cjChMes = new Chart(document.getElementById('cjChMes'), { type:'bar',
+    data:{ labels:meses.map(nomMes), datasets:[ ds('Materiales','materiales','rgba(123,179,224,0.85)'), ds('Mano de obra (padre)','padre','rgba(230,126,34,0.85)'), ds('IVA a ARCA','iva','rgba(127,140,141,0.7)'), ds('Le queda a MEB','ganancia','rgba(46,204,113,0.9)') ] },
+    options:{ responsive:true, maintainAspectRatio:false, scales:{ x:{ stacked:true, ticks:{ color:'#ccc' } }, y:{ stacked:true, beginAtZero:true, ticks:{ color:'#888', callback:v=>'$'+Number(v).toLocaleString('es-AR') } } },
+      plugins:{ legend:{ labels:{ color:'#ccc', font:{ size:11 } } }, tooltip:{ callbacks:{ label:c=>c.dataset.label+': '+fmtMonto(c.raw) } } } } });
+  const tot = r.materiales + r.padre + r.iva + r.ganancia;
+  charts.cjChTorta = new Chart(document.getElementById('cjChTorta'), { type:'doughnut',
+    data:{ labels:['Materiales','Mano de obra (padre)','IVA a ARCA','Le queda a MEB'], datasets:[{ data:[r.materiales, r.padre, r.iva, r.ganancia].map(x=>Math.max(0,Math.round(x))),
+      backgroundColor:['rgba(123,179,224,0.85)','rgba(230,126,34,0.85)','rgba(127,140,141,0.7)','rgba(46,204,113,0.9)'], borderWidth:0 }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:'bottom', labels:{ color:'#ccc', font:{ size:11 } } },
+      tooltip:{ callbacks:{ label:c=>c.label+': '+fmtMonto(c.raw)+(tot>0?' ($'+Math.round(c.raw/tot*100)+' de cada $100)':'') } } } } });
 }
 // entregada → queda registrada en la ficha del cliente (y en su Mi Flota), una sola vez
 function cjRegistrarEntrega(v){
@@ -16080,7 +16174,8 @@ function cjConfigGuardar(){
 // Lo de "Solo para vos" (costos, ganancia, estado) no sale impreso.
 const CJ_FOTO_URL = 'https://www.mebmachinerysolutions.ar/cajas-slideshow-1.webp';
 const CJ_TEXTOS_DEF = {
-  specs: 'Fabricación propia en chapa plegada, con manijas reforzadas y cajones sobre guías telescópicas.',
+  specs: '\u2713 8 cajones con guías telescópicas reforzadas, que soportan hasta 40 kg por cajón.\n\u2713 Trabas de seguridad internas.\n\u2713 Cierres de seguridad externos.\n\u2713 Fabricada para resistir el uso rudo de taller y obra. Chapa de 1,6 mm.\n\nMedidas: 95 cm (largo) x 40 cm (ancho) x 50 cm (alto).',
+  specsViejo: 'Fabricación propia en chapa plegada, con manijas reforzadas y cajones sobre guías telescópicas.',
   notaPagos: 'Pago por transferencia bancaria o echeq, a contar desde la fecha de la factura.',
   cond: ['Validez del presupuesto: 15 días corridos', 'Forma de pago: según Opciones de Pago detalladas arriba',
          'Plazo de fabricación y entrega: a coordinar al confirmar', 'Garantía: 6 meses contra defectos de fabricación'],
@@ -16100,7 +16195,7 @@ function cjEditor(id){
     ivaModo: v ? v.ivaModo : cfg.iva, formaPago: v ? v.formaPago : 'unico', plazoDias: v ? v.plazoDias : cfg.plazo, recargoPct: v ? v.recargoPct : cfg.recargo,
     ocNum: v ? v.ocNum : '', estado: v ? v.estado : 'presupuesto', matFacturaA: v ? v.matFacturaA : true,
     costoMateriales: v ? v.costoMateriales : null, costoPadre: v ? v.costoPadre : null, notas: v ? v.notas : '',
-    textos: { specs: textos.specs!=null ? textos.specs : specsDef, foto: textos.foto!=null ? textos.foto : true,
+    textos: { specs: (textos.specs!=null && textos.specs!==CJ_TEXTOS_DEF.specsViejo) ? textos.specs : specsDef, producto: textos.producto, foto: textos.foto!=null ? textos.foto : true,
       notaPagos: textos.notaPagos || CJ_TEXTOS_DEF.notaPagos, cond: (textos.cond && textos.cond.length) ? textos.cond : CJ_TEXTOS_DEF.cond.slice(),
       legal3: textos.legal3!=null ? textos.legal3 : CJ_TEXTOS_DEF.legal3 },
     modelos: { grande:cfg.grande, chica:cfg.chica }, margenMin: cfg.margenMin,
@@ -16112,6 +16207,12 @@ function cjEditor(id){
   w.document.open();
   w.document.write('<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Presupuesto de cajas — MEB Machinery Solutions</title><style>' + CJ_CSS + '</style></head><body><div id="app"></div><scr'+'ipt>(' + cjEditorVentana.toString() + ')(' + JSON.stringify(D).replace(/</g,'\\u003c') + ');</scr'+'ipt></body></html>');
   w.document.close();
+}
+// Costos al guardar el presupuesto: costo unitario × cantidad, salvo que en Economía se hayan escrito a mano (se respetan)
+function cjCostoNuevo(ant, items, k, campo){
+  const suma = its => (its||[]).reduce((a,it)=>a+cjN(it.cant)*cjN(it[k]),0);
+  if(ant && Math.abs(cjN(ant[campo]) - suma(ant.items)) >= 1) return cjN(ant[campo]);
+  return suma(items);
 }
 // La ventana llama a esto al tocar GUARDAR. Devuelve {ok, id}.
 async function cjDesdeEditor(d){
@@ -16138,8 +16239,8 @@ async function cjDesdeEditor(d){
   const ant = d.id ? (DB.ventasCajas||[]).find(x=>x.id===d.id) : null;
   const v = Object.assign({}, ant||{}, {
     id:d.id||'', fecha:d.fecha||today(), clienteId:cl.id, cliente:cl.nombre, items:d.items, ivaModo:d.ivaModo, formaPago:d.formaPago,
-    plazoDias:d.plazoDias, recargoPct:d.recargoPct, ocNum:d.ocNum, estado:d.estado, matFacturaA:d.matFacturaA,
-    costoMateriales:d.costoMateriales, costoPadre:d.costoPadre, notas:d.notas, textos:JSON.stringify(d.textos||{})
+    plazoDias:d.plazoDias, recargoPct:d.recargoPct, ocNum:d.ocNum, estado:ant?ant.estado:'presupuesto', matFacturaA:ant?ant.matFacturaA:true,
+    costoMateriales:cjCostoNuevo(ant, d.items, 'mat', 'costoMateriales'), costoPadre:cjCostoNuevo(ant, d.items, 'padre', 'costoPadre'), notas:d.notas, textos:JSON.stringify(d.textos||{})
   });
   if(d.guardarSpecs) setCfg('cajasSpecs', (d.textos||{}).specs||'');
   cjRegistrarEntrega(v);
@@ -16177,8 +16278,9 @@ const CJ_CSS = '*{margin:0;padding:0;box-sizing:border-box}'
   + '.campo span[contenteditable]:empty:before{content:"Tocá para completar";color:#bbb;font-size:11px;font-style:italic}'
   + '.campo select{width:100%;padding:5px;font-size:12px;border:1px solid #ccc;border-radius:4px;background:#fffbea}'
   + '.producto{display:flex;gap:18px;align-items:stretch}.producto img{width:150px;height:200px;object-fit:cover;border-radius:6px;border:1px solid #eee}'
-  + '.producto .specs{flex:1;font-size:12.5px;color:#333;line-height:1.7;white-space:pre-wrap;outline:none;min-height:60px}'
-  + '.producto .specs:empty:before{content:"Características: medidas, espesor de la chapa, cantidad de cajones, terminación…";color:#bbb}'
+  + '.producto .specs{font-size:12.5px;color:#333;line-height:1.8;white-space:pre-wrap;outline:none;min-height:60px}.specs-tit{font-size:14px;font-weight:900;letter-spacing:1px;margin-bottom:8px;text-transform:uppercase}'
+  + '.solo-print{display:none}@media print{.solo-print{display:inline-block!important}}'
+  + '.producto .specs:empty:before{content:"Especificaciones: cajones, guías, cierres, chapa, medidas…";color:#bbb}'
   + '.detalle-wrap{border:1px solid #e0e0e0;border-radius:6px;overflow:hidden;margin-bottom:20px}'
   + '.detalle-titulo{background:#F4B400;color:#1A1A1A;font-weight:700;font-size:10px;letter-spacing:2px;padding:9px 14px;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}'
   + '.detalle-titulo button{background:#1A1A1A;color:#F4B400;border:none;padding:5px 12px;border-radius:4px;cursor:pointer;font-size:11px;font-weight:700;letter-spacing:.5px;margin-left:6px}'
@@ -16236,7 +16338,7 @@ function cjEditorVentana(D){
   var h = ''
   + '<div class="no-print"><button class="btn-imp" id="bImp">IMPRIMIR / PDF</button><button class="btn-wa" id="bWa">WHATSAPP</button><button class="btn-mail" id="bMail">MAIL</button>'
   + '<button class="btn-save" id="bSave">GUARDAR</button><button class="btn-close" onclick="window.close()">CERRAR</button>'
-  + '<span class="tip">Todo es editable: tocá cualquier texto o número. GUARDAR lo lleva al CRM y al Sheet. <span id="estadoGuardado"></span></span></div>'
+  + '<span class="tip">Todo es editable: tocá cualquier texto o número. GUARDAR lo lleva al CRM y al Sheet. Costos y ganancia: en el CRM, Cajas &rarr; Economía. <span id="estadoGuardado"></span></span></div>'
   + '<div class="header"><div class="logo">'+(D.logo?'<img src="'+D.logo+'" alt="MEB"/>':'<b>MEB</b>')+'</div><div class="empresa-info"><strong contenteditable="true">MEB MACHINERY SOLUTIONS</strong>'
   + '<span contenteditable="true">Servicio técnico especializado en maquinaria pesada</span><br><span style="font-size:11px;color:#888;letter-spacing:.3px">CUIT: 20-36661774-5</span><br>'
   + '<span contenteditable="true">mebmachinerysolutions@gmail.com</span><br><span contenteditable="true">+54 11 3392-3254</span></div></div>'
@@ -16249,19 +16351,19 @@ function cjEditorVentana(D){
   + campo('Condición frente al IVA','cIva',cl.condicionIva) + campo('Zona','cZona',cl.zona) + campo('Teléfono','cTel',cl.telefono) + campo('Email','cMail',cl.email)
   + '</div></div><div class="seccion"><div class="seccion-titulo">Datos del presupuesto</div><div class="seccion-body">'
   + '<div class="campo"><label>Nº Presupuesto</label><span id="eNum2">'+(ID?e(ID):'—')+'</span></div>'
-  + '<div class="campo"><label>Fecha</label><span id="pFecha" contenteditable="true">'+f(D.fecha)+'</span></div>'
+  + '<div class="campo"><label>Fecha</label><span class="solo-print ecoFecha">'+f(D.fecha)+'</span><input type="date" id="pFecha" class="solo-pantalla" value="'+D.fecha+'" style="padding:5px;font-size:13px;font-weight:600;border:1px solid #ccc;border-radius:4px;background:#fffbea"/></div>'
   + '<div class="campo"><label>Producto</label><span contenteditable="true" id="pProd">'+e((D.textos.producto)||'Cajas de herramientas de fabricación propia')+'</span></div>'
   + '<div class="campo"><label>Cantidad</label><span id="pCant"></span></div>'
   + '<div class="campo"><label>Orden de compra</label><span id="pOc" contenteditable="true">'+e(D.ocNum)+'</span></div>'
   + '<div class="campo"><label>Facturación</label><span id="pFact"></span><select id="ivaSel" class="solo-pantalla" style="margin-top:4px">'
   + '<option value="c">Factura C (monotributo, sin IVA)</option><option value="mas">Precios más IVA (21%)</option><option value="incluido">IVA incluido en el precio</option></select></div>'
   + '</div></div></div>'
-  + '<div class="detalle-wrap" id="bloqueProd"><div class="detalle-titulo">El producto<label class="solo-pantalla" style="text-transform:none;letter-spacing:0;font-weight:400;font-size:11px;cursor:pointer"><input type="checkbox" id="chkFoto"'+(D.textos.foto?' checked':'')+'/> mostrar foto</label></div>'
-  + '<div class="seccion-body producto"><img id="foto" src="'+D.foto+'" alt="Caja de herramientas MEB"/><div class="specs" id="specs" contenteditable="true">'+e(D.textos.specs)+'</div></div>'
+  + '<div class="detalle-wrap" id="bloqueProd"><div class="detalle-titulo">Especificaciones<label class="solo-pantalla" style="text-transform:none;letter-spacing:0;font-weight:400;font-size:11px;cursor:pointer"><input type="checkbox" id="chkFoto"'+(D.textos.foto?' checked':'')+'/> mostrar foto</label></div>'
+  + '<div class="seccion-body producto"><img id="foto" src="'+D.foto+'" alt="Caja de herramientas MEB"/><div style="flex:1"><div class="specs-tit">'+e(D.modelos.grande.nombre)+'</div><div class="specs" id="specs" contenteditable="true">'+e(D.textos.specs)+'</div></div></div>'
   + '<div class="solo-pantalla" style="padding:0 14px 10px;font-size:11px;color:#888"><label style="cursor:pointer"><input type="checkbox" id="chkSpecs"/> Usar estas características en los próximos presupuestos</label></div></div>'
   + '<div class="detalle-wrap"><div class="detalle-titulo">Detalle<span><button id="addG">+ CAJA GRANDE</button><button id="addC">+ CAJA CHICA</button><button id="addO">+ OTRO ÍTEM</button></span></div>'
   + '<table><thead><tr><th class="num-col">#</th><th>Descripción</th><th>Tipo</th><th class="cant-col">Cant.</th><th class="precio-col" id="thPrecio">P. Unitario</th><th class="sub-col">Subtotal</th><th class="del-col solo-pantalla"></th></tr></thead><tbody id="items"></tbody></table></div>'
-  + '<div class="total-section"><div class="total-box" id="totales"></div></div>'
+  + '<div class="total-section"><div class="total-box"><div id="totales"></div><div id="tElegida"></div></div></div>'
   + '<div class="detalle-wrap"><div class="detalle-titulo">Opciones de pago</div><table><thead><tr><th class="solo-pantalla" style="width:70px">Elige</th><th>Modalidad</th><th class="precio-col">Monto ARS</th></tr></thead><tbody>'
   + '<tr id="op1"><td class="solo-pantalla"><input type="radio" name="op" value="unico"/></td><td>Contado — pago a <span class="num-ed eco-plazo" contenteditable="true" id="plazo">'+D.plazoDias+'</span> días fecha factura<span class="marca"></span></td><td class="precio-col" id="mOp1"></td></tr>'
   + '<tr id="op2"><td class="solo-pantalla"><input type="radio" name="op" value="dos"/></td><td>Dos cuotas — a <span class="eco-p1"></span> y <span class="eco-p2"></span> días fecha factura, con un recargo del <span class="num-ed" contenteditable="true" id="recargo">'+D.recargoPct+'</span>% sobre la segunda cuota<span class="marca"></span></td><td class="precio-col" id="mOp2"></td></tr>'
@@ -16273,11 +16375,6 @@ function cjEditorVentana(D){
   + '<p contenteditable="true">Vencido el plazo pactado sin que se hubiera efectivizado el pago total, la mora se producirá de pleno derecho, sin necesidad de interpelación judicial o extrajudicial previa (art. 886 del Código Civil y Comercial de la Nación), devengando un interés moratorio equivalente a la Tasa de Interés Moratorio (TIM) publicada por el Banco Central de la República Argentina conforme al art. 768, inciso c), del Código Civil y Comercial de la Nación.</p>'
   + '<p contenteditable="true">Toda modificación a las presentes condiciones de pago (modalidad, plazo o recargo) requerirá acuerdo expreso y por escrito entre las partes, no siendo válida la mera tolerancia o práctica reiterada como modificación tácita de lo aquí pactado.</p>'
   + '<p id="legal3" contenteditable="true">'+e(D.textos.legal3)+'</p></div>'
-  + '<div class="panel solo-pantalla"><h4>SOLO PARA VOS — NO SALE IMPRESO</h4>'
-  + '<div class="fila">Estado: <select id="estadoSel">'+Object.keys(D.estados).map(function(k){ return '<option value="'+k+'"'+(D.estado===k?' selected':'')+'>'+e(D.estados[k])+'</option>'; }).join('')+'</select></div>'
-  + '<div class="fila">Materiales (chapa, plegado, manijas, guías): <input class="m" id="kMat"/> &nbsp; Mano de obra (padre): <input class="m" id="kPadre"/> <span style="color:#888;font-size:11px">se calculan solos por cantidad, salvo que los escribas a mano</span></div>'
-  + '<div class="fila" id="filaFA"><label style="cursor:pointer"><input type="checkbox" id="kFA"'+(D.matFacturaA?' checked':'')+'/> Los materiales se compran con factura A (su IVA se descuenta)</label></div>'
-  + '<div class="res" id="kRes"></div></div>'
   + '<div class="firmas"><div class="firma-box"><div style="height:130px;display:flex;align-items:flex-end;justify-content:center;margin-bottom:8px"><span style="color:#ccc;font-size:11px">(espacio para firma)</span></div>'
   + '<div class="firma-linea"></div><div class="firma-label">Firma del cliente</div><div class="firma-nombre" contenteditable="true" id="firmaCli">'+e(cl.nombre)+'</div></div>'
   + '<div class="firma-box"><div style="height:130px;display:flex;align-items:flex-end;justify-content:center;margin-bottom:8px">'+(D.firma?'<img src="'+D.firma+'" style="max-height:130px;width:auto;max-width:280px;object-fit:contain;display:block" alt="Firma MEB"/>':'')+'</div>'
@@ -16286,7 +16383,6 @@ function cjEditorVentana(D){
   $('app').innerHTML = h;
   document.title = 'Presupuesto ' + (ID||'nuevo') + ' — MEB Machinery Solutions';
   $('ivaSel').value = D.ivaModo || 'c';
-  var costoAuto = { mat: D.costoMateriales==null, padre: D.costoPadre==null };
   // filas
   function fila(it){
     var tr = document.createElement('tr');
@@ -16328,28 +16424,18 @@ function cjEditorVentana(D){
     Array.prototype.forEach.call(document.querySelectorAll('.eco-p1'), function(x){ x.textContent = plazo; });
     Array.prototype.forEach.call(document.querySelectorAll('.eco-p2'), function(x){ x.textContent = plazo + 30; });
     $('legal1').textContent = 'El pago del presente presupuesto deberá efectivizarse dentro de los ' + plazo + ' (' + plazo + ') días corridos contados desde la fecha de la factura correspondiente en la modalidad Contado, o en dos cuotas con vencimiento a los ' + plazo + ' y ' + (plazo+30) + ' días corridos desde esa misma fecha en caso de optar por la modalidad en cuotas, con el recargo financiero indicado en las Opciones de Pago.';
-    var op = opcion(), est = $('estadoSel').value, aprob = est==='confirmada' || est==='entregada';
-    ['unico','dos'].forEach(function(k, i){ var tr = $(i ? 'op2' : 'op1'); tr.className = op===k ? 'elegida' : ''; tr.querySelector('.marca').textContent = (aprob && op===k) ? ' · OPCIÓN ELEGIDA' : ''; });
-    $('eEstado').textContent = 'ESTADO: ' + (estTxt[est]||'');
-    // panel de costos
-    var autoMat = its.reduce(function(a,it){ return a + it.cant*it.mat; }, 0), autoPadre = its.reduce(function(a,it){ return a + it.cant*it.padre; }, 0);
-    if(costoAuto.mat) $('kMat').value = autoMat ? Math.round(autoMat).toLocaleString('es-AR') : '';
-    if(costoAuto.padre) $('kPadre').value = autoPadre ? Math.round(autoPadre).toLocaleString('es-AR') : '';
-    $('filaFA').style.display = iva==='c' ? 'none' : '';
-    var aCobrar = op==='dos' ? c1+c2 : total, fIva = iva==='c' ? 1 : 1.21, neto = aCobrar/fIva;
-    var mat = num($('kMat').value), padre = num($('kPadre').value), matNeto = (iva!=='c' && $('kFA').checked) ? mat/1.21 : mat;
-    var gan = neto - matNeto - padre, mg = neto>0 ? gan/neto*100 : 0, ok = mg >= D.margenMin;
-    $('kRes').innerHTML = 'Con la opción ' + (op==='dos'?'en dos cuotas':'contado') + ': cobra ' + m(aCobrar) + (iva!=='c' ? ' · IVA para ARCA ' + m(aCobrar-neto) : '') + ' · materiales ' + m(mat) + ' · padre ' + m(padre)
-      + '<br><b class="' + (ok?'ok':'mal') + '">Le queda a MEB: ' + m(gan) + ' (' + mg.toFixed(0) + '%' + (cant ? ' · ' + m(gan/cant) + ' por caja' : '') + ')</b>'
-      + (ok ? '' : '<br><span style="color:#ff6b6b">Por debajo del margen mínimo (' + D.margenMin + '%).' + (iva==='incluido' ? ' Probá "Precios más IVA": las empresas Responsables Inscriptas recuperan ese 21%.' : '') + '</span>');
+    var op = opcion();
+    ['unico','dos'].forEach(function(k, i){ var tr = $(i ? 'op2' : 'op1'); tr.className = op===k ? 'elegida' : ''; tr.querySelector('.marca').textContent = (op==='dos' && op===k) ? ' · OPCIÓN ELEGIDA' : ''; });
+    $('tElegida').innerHTML = op==='dos' ? '<div style="margin-top:10px;padding:10px 12px;background:#FFF3CC;border:2px solid #F4B400;border-radius:6px">'
+      + '<div style="font-size:11px;font-weight:700;color:#003B70;letter-spacing:1px;text-transform:uppercase">Total a pagar — opción elegida: dos cuotas (+' + rec + '% en la 2ª)</div>'
+      + '<div style="font-size:24px;font-weight:900;color:#1A1A1A;margin-top:2px;text-align:right">' + m(c1+c2) + '</div>'
+      + '<div style="font-size:11px;color:#555;text-align:right">1ª cuota ' + m(c1) + ' a ' + plazo + ' días · 2ª cuota ' + m(c2) + ' a ' + (plazo+30) + ' días fecha factura</div></div>' : '';
     $('bloqueProd').classList.toggle('oculto-print', !$('chkFoto').checked && !$('specs').innerText.trim());
     $('foto').style.display = $('chkFoto').checked ? '' : 'none';
   }
   function cambio(){ sucio = true; $('estadoGuardado').textContent = 'Hay cambios sin guardar'; $('estadoGuardado').style.color = '#c0392b'; recalc(); }
   document.addEventListener('input', function(ev){
-    if(ev.target.id==='kMat') costoAuto.mat = false;
-    if(ev.target.id==='kPadre') costoAuto.padre = false;
-    if(ev.target.id==='pFecha'){ var i2 = iso(ev.target.innerText); if(i2){ $('eVence').textContent = mas15(i2); Array.prototype.forEach.call(document.querySelectorAll('.ecoFecha'), function(x){ x.textContent = f(i2); }); } }
+    if(ev.target.id==='pFecha'){ var i2 = ev.target.value; if(i2){ $('eVence').textContent = mas15(i2); Array.prototype.forEach.call(document.querySelectorAll('.ecoFecha'), function(x){ x.textContent = f(i2); }); } }
     if(ev.target.id==='cNombre') $('firmaCli').textContent = ev.target.innerText.trim();
     cambio();
   });
@@ -16361,10 +16447,10 @@ function cjEditorVentana(D){
   };
   function datos(){
     var its = items().filter(function(it){ return it.nombre || it.cant || it.precio; });
-    return { id:ID, fecha:iso($('pFecha').innerText) || D.fecha, clienteId:$('cliSel').value,
+    return { id:ID, fecha:$('pFecha').value || D.fecha, clienteId:$('cliSel').value,
       cliente:{ nombre:$('cNombre').innerText.trim(), empresa:$('cEmpresa').innerText.trim(), cuit:$('cCuit').innerText.trim(), condicionIva:$('cIva').innerText.trim(), zona:$('cZona').innerText.trim(), telefono:$('cTel').innerText.trim(), email:$('cMail').innerText.trim() },
       items:its, ivaModo:$('ivaSel').value, formaPago:opcion(), plazoDias:Math.round(num($('plazo').innerText))||30, recargoPct:num($('recargo').innerText),
-      ocNum:$('pOc').innerText.trim(), estado:$('estadoSel').value, matFacturaA:$('kFA').checked, costoMateriales:num($('kMat').value), costoPadre:num($('kPadre').value),
+      ocNum:$('pOc').innerText.trim(),
       notas:$('notas').innerText.trim(), guardarSpecs:$('chkSpecs').checked,
       textos:{ specs:$('specs').innerText.trim(), foto:$('chkFoto').checked, producto:$('pProd').innerText.trim(), notaPagos:$('notaPagos').innerText.trim(),
         cond:Array.prototype.map.call(document.querySelectorAll('.cond-item'), function(x){ return x.innerText.trim(); }), legal3:$('legal3').innerText.trim() } };
