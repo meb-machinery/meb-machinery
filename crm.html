@@ -2266,6 +2266,7 @@ async function syncAll() {
             diferenciaPct:parseFloat(r.DIFERENCIA_PCT)||0,
             comprobantePago:r.COMPROBANTE_PAGO||'', facturaUrl:String(r.FACTURA_URL||'').trim(),
             ocEstado:String(r.OC_ESTADO||'').trim().toLowerCase(), ocId:String(r.OC_ID||'').trim(), ocPedida:String(r.OC_PEDIDA||'').trim(), // v17.93
+            facturaFecha:_isoFlex(String(r.FECHA_FACTURA||'').trim()), facturaNro:String(r.NRO_FACTURA||'').trim(), facturaVence:_isoFlex(String(r.FACTURA_VENCE||'').trim()), // v17.98
             fecha:r.FECHA||'', notas:r.NOTAS||'',
             serieMaquina:r.SERIE_MAQUINA||'', modeloMaquina:r.MODELO_MAQUINA||'', horometro:r.HOROMETRO||'',
             fechaDescarga:r.FECHA_DESCARGA||'', fechaEnviado:r.FECHA_ENVIADO||'',
@@ -2942,17 +2943,73 @@ function parseFechaAny(d) {
   if(m2) return new Date(`${m2[3]}-${m2[2].padStart(2,'0')}-${m2[1].padStart(2,'0')}T00:00:00`);
   return null;
 }
-// Días de plazo vencido sin cobro real registrado — null si no aplica
+// Días de plazo vencido sin cobro real registrado — null si no aplica.
+// v17.98 — se cuenta desde la FACTURA (lo que pidió Emmanuel): vence en la fecha "vence el" de la factura, o en
+// fecha de factura + días del plazo. Sin factura cargada NO figura como vencido (antes se contaba desde la fecha
+// del presupuesto y marcaba vencidos que todavía ni se habían facturado); esos se avisan aparte ("sin factura").
+function diasPagoFactura(p){ const d = p && p.plazoPago==='60' ? 60 : p && p.plazoPago==='90' ? 90 : p && p.plazoPago==='30' ? 30 : (parseInt(getCfg('diasPagoFactura','30'),10)||30); return d; }
+function vencimientoFactura(p){
+  if(!p || !p.facturaFecha) return '';
+  if(p.facturaVence) return p.facturaVence;
+  const b = parseFechaAny(p.facturaFecha); if(!b) return '';
+  const v = new Date(b.getTime() + diasPagoFactura(p)*86400000);
+  return v.getFullYear()+'-'+String(v.getMonth()+1).padStart(2,'0')+'-'+String(v.getDate()).padStart(2,'0');
+}
 function diasPlazoVencido(p) {
   if(!p || p.estadoCobro==='cobrado' || p.estado!=='aprobado') return null;
-  const dias = p.plazoPago==='30'?30:p.plazoPago==='60'?60:p.plazoPago==='90'?90:0;
-  if(!dias) return null;
-  const base = parseFechaAny(p.fecha);
-  if(!base) return null;
-  const vencimiento = new Date(base.getTime() + dias*86400000);
+  const vto = parseFechaAny(vencimientoFactura(p));
+  if(!vto) return null;
   const hoy = new Date(); hoy.setHours(0,0,0,0);
-  const diff = Math.floor((hoy - vencimiento) / 86400000);
+  const diff = Math.floor((hoy - vto) / 86400000);
   return diff > 0 ? diff : null;
+}
+// v17.98 — aprobados sin cobrar que todavía no tienen la factura cargada
+function presupuestoSinFactura(p){ return !!p && p.estado==='aprobado' && p.estadoCobro!=='cobrado' && !p.facturaFecha; }
+function chipFactura(p){
+  if(!p || p.estado!=='aprobado') return '';
+  const abrir = `abrirFacturaPresupuesto('${p.id}')`;
+  if(!p.facturaFecha) {
+    if(p.estadoCobro==='cobrado') return '';
+    return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px;white-space:nowrap;border-color:#9b59b6;color:#c39bd3;background:rgba(155,89,182,0.10)" onclick="${abrir}" title="Cargar la fecha en que se envió la factura — desde ahí corre el plazo de pago">🧾 Factura</button>`;
+  }
+  const vto = vencimientoFactura(p), dv = diasPlazoVencido(p);
+  const col = p.estadoCobro==='cobrado' ? 'var(--muted)' : dv ? 'var(--red)' : '#c39bd3';
+  return `<button class="btn-secondary" style="font-size:10px;padding:3px 8px;white-space:nowrap;border-color:${col};color:${col}" onclick="${abrir}" title="Factura${p.facturaNro?' N° '+prosEsc(p.facturaNro):''} enviada el ${fmtDate(p.facturaFecha)} — vence el ${fmtDate(vto)}">🧾 ${p.facturaNro?prosEsc(p.facturaNro)+' · ':''}${p.estadoCobro==='cobrado'?'cobrada':dv?'vencida hace '+dv+'d':'vence '+fmtDate(vto)}</button>`;
+}
+function abrirFacturaPresupuesto(id){
+  const p = DB.presupuestos.find(x=>x.id===id); if(!p) return;
+  const num = String(p.num||0).padStart(4,'0');
+  const cl = DB.clientes.find(c=>String(c.id)===String(p.clienteId));
+  const dias = diasPagoFactura(p);
+  document.getElementById('modalTitle').textContent = 'FACTURA — PRESUPUESTO #' + num;
+  document.getElementById('modalBody').innerHTML = `<div class="form-grid">
+    <div class="form-group full" style="font-size:12px;color:var(--muted)">${prosEsc(cl?cl.nombre:(p.clienteNombreSheet||''))} · ${fmtMonto(p.monto)} · plazo del presupuesto: ${p.plazoPago==='contado'||!p.plazoPago?'contado':p.plazoPago+' días'}</div>
+    <div class="form-group"><label>Factura enviada el *</label><input type="date" id="fac-fecha" value="${p.facturaFecha||''}" oninput="facCalcVence()"/></div>
+    <div class="form-group"><label>N° de factura</label><input id="fac-nro" value="${prosEsc(p.facturaNro||'')}" placeholder="Ej: 0001-00000123"/></div>
+    <div class="form-group"><label>Días para pagar</label><input type="number" min="0" id="fac-dias" value="${dias}" oninput="facCalcVence()"/></div>
+    <div class="form-group"><label>Vence el</label><input type="date" id="fac-vence" value="${p.facturaVence||vencimientoFactura(p)||''}"/></div>
+    <div class="form-group full" style="font-size:11px;color:var(--muted)">El CRM cuenta el plazo de pago desde la factura: si no se cobró al "vence el", pasa a Vencidos y aparece en Alertas. Si la empresa paga ${dias} días fecha factura, alcanza con cargar la fecha de envío.</div>
+  </div>`;
+  document.getElementById('modalFooter').innerHTML = `${p.facturaFecha?`<button class="btn-danger" style="margin-right:auto" onclick="guardarFacturaPresupuesto('${p.id}',true)">Quitar factura</button>`:''}<button class="btn-secondary" onclick="closeModal()">Cancelar</button><button class="btn-primary" onclick="guardarFacturaPresupuesto('${p.id}')">GUARDAR</button>`;
+  window._onSave = null;
+  document.getElementById('modalOverlay').classList.add('open');
+}
+function facCalcVence(){
+  const f = gv('fac-fecha'), d = parseInt(gv('fac-dias'),10);
+  if(!f || isNaN(d)) return;
+  const v = new Date(f+'T12:00:00'); v.setDate(v.getDate()+d);
+  document.getElementById('fac-vence').value = v.getFullYear()+'-'+String(v.getMonth()+1).padStart(2,'0')+'-'+String(v.getDate()).padStart(2,'0');
+}
+async function guardarFacturaPresupuesto(id, quitar){
+  const p = DB.presupuestos.find(x=>x.id===id); if(!p) return;
+  const fecha = quitar ? '' : gv('fac-fecha');
+  if(!quitar && !fecha){ showToast('Poné la fecha en que se envió la factura','error'); return; }
+  const ant = { facturaFecha:p.facturaFecha, facturaNro:p.facturaNro, facturaVence:p.facturaVence };
+  p.facturaFecha = fecha; p.facturaNro = quitar ? '' : gv('fac-nro'); p.facturaVence = quitar ? '' : (gv('fac-vence') || '');
+  closeModal(); saveLocal(); try{ updateBadges(); }catch(e){} try{ refreshCurrentPage(); }catch(e){}
+  const r = await writeToSheet({ action:'setFacturaPresupuesto', id:p.id, row:{ fecha:p.facturaFecha, nro:p.facturaNro, vence:p.facturaVence } });
+  if(!r || !r.ok){ Object.assign(p, ant); saveLocal(); try{ refreshCurrentPage(); }catch(e){} showToast('⚠️ No se guardó la factura' + (r&&r.error?' ('+r.error+')':'') + '. Probá de nuevo.','error'); return; }
+  showToast(quitar ? 'Factura quitada' : 'Factura guardada ✔ — vence el ' + fmtDate(vencimientoFactura(p)), 'success');
 }
 // ── CORRELATIVIDAD Presupuesto ↔ Trabajo ↔ Informe (v17.45) ──────────────
 // Pedido de Belu: poder saltar de uno a otro por su número, sin tener que
@@ -6397,7 +6454,8 @@ function renderPresupuestos() {
     </div>
     ${sinInforme.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(155,89,182,0.12);border:1px solid #9b59b6;border-radius:6px;font-size:12px;color:#c39bd3;cursor:pointer" onclick="setFilter('presup','sininforme',document.getElementById('filtertab-presup-sininforme'))">📋 <b>${sinInforme.length}</b> presupuesto${sinInforme.length!==1?'s':''} aprobado${sinInforme.length!==1?'s':''} de los últimos 2 meses <b>sin informe técnico</b> — tocá para verlos (si alguno ya no hace falta, sacale el aviso con "✕ Ya está")</div>` : ''}
     ${faltaOC.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(230,126,34,0.12);border:1px solid #e67e22;border-radius:6px;font-size:12px;color:#e67e22;cursor:pointer" onclick="setFilter('presup','faltaoc',document.getElementById('filtertab-presup-faltaoc'))">📎 <b>${faltaOC.length}</b> presupuesto${faltaOC.length!==1?'s':''} aprobado${faltaOC.length!==1?'s':''} esperan la <b>orden de compra</b> · ${fmtMonto(sum(faltaOC))}${faltaOCSinPedir?` — <b>${faltaOCSinPedir} sin pedir todavía</b>`:''} — tocá para verlos y pedirla</div>` : ''}
-    ${vencidos.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(231,76,60,0.12);border:1px solid var(--red);border-radius:6px;font-size:12px;color:var(--red)">⏰ <b>${vencidos.length}</b> presupuesto${vencidos.length!==1?'s':''} aprobado${vencidos.length!==1?'s':''} sin cobrar, con el plazo de pago vencido · ${fmtMonto(sum(vencidos))} — mirá la pestaña "⏰ Vencidos"</div>` : ''}
+    ${vencidos.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(231,76,60,0.12);border:1px solid var(--red);border-radius:6px;font-size:12px;color:var(--red)">⏰ <b>${vencidos.length}</b> presupuesto${vencidos.length!==1?'s':''} aprobado${vencidos.length!==1?'s':''} sin cobrar, con la factura vencida · ${fmtMonto(sum(vencidos))} — mirá la pestaña "⏰ Vencidos"</div>` : ''}
+    ${(()=>{ const sf = DB.presupuestos.filter(presupuestoSinFactura); return sf.length ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(155,89,182,0.10);border:1px solid #9b59b6;border-radius:6px;font-size:12px;color:#c39bd3;cursor:pointer" onclick="filters.presup='sinfactura';document.querySelectorAll('#page-presupuestos .filter-tab').forEach(b=>b.classList.remove('active'));renderPresupuestos()">🧾 <b>${sf.length}</b> aprobado${sf.length!==1?'s':''} sin cobrar todavía sin la fecha de factura · ${fmtMonto(sum(sf))} — tocá para verlos y cargarla (el plazo de pago se cuenta desde la factura)</div>` : ''; })()} <!-- v17.98 -->
     ${noAprob.length ? `<div style="font-size:11px;color:var(--muted);margin-top:8px;padding:8px 12px;background:var(--card);border-radius:6px">
       De esos ${noAprob.length}: <b style="color:#e07a7a">${noAprobReales.length} son pérdida real</b> (precio, fondos, comunicación, etc.)
       ${noAprobDuplicados.length ? ` · <b style="color:var(--yellow)">${noAprobDuplicados.length} duplicados</b> (se aprobó la otra opción, no cuenta como venta perdida)` : ''}
@@ -6408,6 +6466,7 @@ function renderPresupuestos() {
   }
   let data=DB.presupuestos;
   if(filters.presup==='vencido') data=data.filter(p=>diasPlazoVencido(p)!==null);
+  if(filters.presup==='sinfactura') data=data.filter(presupuestoSinFactura); // v17.98
   else if(filters.presup==='seguimiento') data=data.filter(p=>diasPresupuestoSinSeguimiento(p)!==null);
   else if(filters.presup==='sininforme') data=data.filter(presupuestoSinInforme);
   else if(filters.presup==='faltaoc') data=data.filter(presupuestoEsperaOC);
@@ -6452,6 +6511,7 @@ function renderPresupuestos() {
     // pestaña puede decir "1" mientras la tabla muestra vacío).
     let dataSinBusqueda = DB.presupuestos;
     if(filters.presup==='vencido') dataSinBusqueda=dataSinBusqueda.filter(p=>diasPlazoVencido(p)!==null);
+    if(filters.presup==='sinfactura') dataSinBusqueda=dataSinBusqueda.filter(presupuestoSinFactura); // v17.98
     else if(filters.presup==='seguimiento') dataSinBusqueda=dataSinBusqueda.filter(p=>diasPresupuestoSinSeguimiento(p)!==null);
     else if(filters.presup==='sininforme') dataSinBusqueda=dataSinBusqueda.filter(presupuestoSinInforme);
     else if(filters.presup==='faltaoc') dataSinBusqueda=dataSinBusqueda.filter(presupuestoEsperaOC);
@@ -6475,7 +6535,7 @@ function renderPresupuestos() {
       <td>${cl?`<div class="td-name">${cl.nombre}</div><div class="td-muted">${cl.empresa||''}</div>`:'—'}</td>
       <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${descCorta}</td>
       <td><span class="monto">${fmtMonto((()=>{const a=p.recargoPct?p.monto*(1+p.recargoPct/100):p.monto;return Math.round(a);})())}</span>${p.montoUsd&&p.tcAlMomento?`<div style="font-size:10px;color:var(--blue-light)" title="El valor en dólares está sujeto al tipo de cambio del día de la fecha">USD ${Math.round((p.recargoPct?Math.round(p.monto*(1+p.recargoPct/100)):p.monto)/p.tcAlMomento).toLocaleString('es-AR')}</div>`:''}${p.plazoPago&&p.plazoPago!=='contado'?`<div style="font-size:9px;color:var(--orange)">A ${p.plazoPago} días (+${p.recargoPct}%)</div>`:''}</td>
-      <td>${badgeEstado(p.estado)}${diasPlazoVencido(p)?`<div style="font-size:9px;color:var(--red);margin-top:2px" title="Venció el plazo de ${p.plazoPago} días sin cobro registrado">⏰ Vencido hace ${diasPlazoVencido(p)}d</div><button class="btn-secondary" style="font-size:9px;padding:2px 6px;margin-top:3px;background:rgba(37,211,102,0.15);border-color:#25d366;color:#25d366" onclick="reclamarPresupuestoWhatsApp('${p.id}')" title="Mandar recordatorio por WhatsApp">📲 Reclamar</button>`:''}${diasPresupuestoSinSeguimiento(p)!==null?`<div style="font-size:9px;color:var(--orange);margin-top:2px" title="${p.proximoSeguimiento?'El seguimiento programado venció hace '+diasPresupuestoSinSeguimiento(p)+' días':'Sin resolución hace '+diasPresupuestoSinSeguimiento(p)+' días, sin seguimiento programado'}">📅 ${p.proximoSeguimiento?'Seguimiento vencido':'Sin seguimiento'} (${diasPresupuestoSinSeguimiento(p)}d)</div>`:''}${correlatividadPresupuesto(p)}${p.excepcionPago?`<div style="font-size:9px;color:#6fa8dc;margin-top:2px;cursor:pointer" onclick="openModal('excepcionPago', DB.presupuestos.find(x=>x.id==='${p.id}'))" title="${(p.excepcionPago.modalidadAcordada||'').replace(/"/g,'&quot;')}">📝 Excepción registrada</div>`:''}</td>
+      <td>${badgeEstado(p.estado)}${diasPlazoVencido(p)?`<div style="font-size:9px;color:var(--red);margin-top:2px" title="Venció la factura el ${fmtDate(vencimientoFactura(p))} sin cobro registrado">⏰ Factura vencida hace ${diasPlazoVencido(p)}d</div><button class="btn-secondary" style="font-size:9px;padding:2px 6px;margin-top:3px;background:rgba(37,211,102,0.15);border-color:#25d366;color:#25d366" onclick="reclamarPresupuestoWhatsApp('${p.id}')" title="Mandar recordatorio por WhatsApp">📲 Reclamar</button>`:''}${diasPresupuestoSinSeguimiento(p)!==null?`<div style="font-size:9px;color:var(--orange);margin-top:2px" title="${p.proximoSeguimiento?'El seguimiento programado venció hace '+diasPresupuestoSinSeguimiento(p)+' días':'Sin resolución hace '+diasPresupuestoSinSeguimiento(p)+' días, sin seguimiento programado'}">📅 ${p.proximoSeguimiento?'Seguimiento vencido':'Sin seguimiento'} (${diasPresupuestoSinSeguimiento(p)}d)</div>`:''}${correlatividadPresupuesto(p)}${p.excepcionPago?`<div style="font-size:9px;color:#6fa8dc;margin-top:2px;cursor:pointer" onclick="openModal('excepcionPago', DB.presupuestos.find(x=>x.id==='${p.id}'))" title="${(p.excepcionPago.modalidadAcordada||'').replace(/"/g,'&quot;')}">📝 Excepción registrada</div>`:''}</td>
       <td class="td-muted">${fmtDate(p.fecha)}</td>
       <td style="font-size:10px;text-align:center;white-space:nowrap">${p.fechaEnviado?`<div style="color:var(--blue-light)">📤 ENVIADO</div><div style="font-size:9px;color:var(--muted2)">${p.fechaEnviado}</div>`:p.fechaDescarga?`<div style="color:#25d366">📄 DESCARGADO</div><div style="font-size:9px;color:var(--muted2)">${p.fechaDescarga}</div><div style="font-size:9px;margin-top:2px"><a href="#" onclick="event.preventDefault();marcarPresupuestoEnviadoManual('${p.id}')" style="color:var(--blue-light);text-decoration:underline;cursor:pointer">Marcar enviado</a></div>`:`<div style="color:var(--muted)">📝 FORMULADO</div><div style="font-size:9px;color:var(--muted2)">${fmtDate(p.fecha)}</div><div style="font-size:9px;margin-top:2px"><a href="#" onclick="event.preventDefault();marcarPresupuestoEnviadoManual('${p.id}')" style="color:var(--blue-light);text-decoration:underline;cursor:pointer">Marcar enviado</a></div>`}</td>
       <td style="font-size:9px;text-align:center;white-space:nowrap">${p.informeGuardado?`<a href="${p.informeDriveUrl||'#'}" target="_blank" style="color:#25d366;text-decoration:none" title="Guardado en Drive">✔ Drive<br><span style='color:var(--muted);font-size:8px'>${p.informeGuardado}</span></a>`:p.informeGenerado?`<span style='color:#9b59b6'>📋 ${p.informeGenerado}</span>`:(presupuestoSinInforme(p)?`<span style="color:#c39bd3;font-weight:700">⚠️ Sin informe</span><br><button class="btn-secondary" style="font-size:9px;padding:2px 6px;margin-top:3px" onclick="generarInformeTecnico('${p.id}')" title="Armar el informe técnico de este presupuesto">📋 Hacer</button> <button class="btn-secondary" style="font-size:9px;padding:2px 6px;margin-top:3px" onclick="descartarAlertaInforme('${p.id}')" title="No hay informe (cliente externo, se perdió, etc.): cargá la causa">🚫 No tengo</button>`
@@ -6485,6 +6545,7 @@ function renderPresupuestos() {
         <button class="btn-secondary" title="Editar" onclick="generarPresupuestoPDF('${p.id}')">✏️</button>
         <button class="btn-secondary" onclick="cambiarEstado('presupuestos','${p.id}',['pendiente','aprobado','no aprobado'])">Estado</button>
         ${chipOC(p)}
+        ${chipFactura(p)}
         <button class="btn-secondary" style="font-size:10px;padding:3px 8px${p.excepcionPago?';background:rgba(0,59,112,0.15);border-color:#003B70;color:#6fa8dc':''}" onclick="openModal('excepcionPago', DB.presupuestos.find(x=>x.id==='${p.id}'))" title="${p.excepcionPago?'Excepción registrada — clic para ver o editar':'Dejar constancia de un acuerdo de pago distinto al pactado'}">📝 ${p.excepcionPago?'Excepción':'Excepción de pago'}</button>
         ${p.estado==='pendiente' ? `<button class="btn-secondary" style="font-size:10px;padding:3px 8px${diasPresupuestoSinSeguimiento(p)!==null?';background:rgba(230,126,34,0.15);border-color:#e67e22;color:#e67e22':''}" onclick="guardarProximoSeguimiento('${p.id}')" title="${p.proximoSeguimiento?'Próximo seguimiento: '+p.proximoSeguimiento+' — clic para cambiarlo':'Programar próximo seguimiento'}">📅 ${p.proximoSeguimiento||'Seguimiento'}</button>${diasPresupuestoSinSeguimiento(p)!==null&&cl&&cl.telefono?`<button class="btn-secondary" style="font-size:10px;padding:3px 8px;background:rgba(37,211,102,0.15);border-color:#25d366;color:#25d366" onclick="seguirPresupuestoWhatsApp('${p.id}')" title="Mandar mensaje de seguimiento por WhatsApp">📲</button>`:''}` : ''}
         ${p.estado==='no aprobado' ? (p.motivoNoAprobado
@@ -7055,7 +7116,7 @@ function renderAlertas() {
             <div style="width:8px;height:8px;border-radius:50%;background:var(--red);flex-shrink:0"></div>
             <div style="flex:1">
               <div style="font-size:12px;font-weight:600">#${String(p.num||0).padStart(4,'0')} — ${cl?cl.nombre:(p.clienteNombreSheet||'—')}</div>
-              <div style="font-size:11px;color:var(--muted)">${fmtMonto(p.monto)} · plazo ${p.plazoPago} días · vencido hace ${dias}d</div>
+              <div style="font-size:11px;color:var(--muted)">${fmtMonto(p.monto)} · factura${p.facturaNro?' '+prosEsc(p.facturaNro):''} del ${fmtDate(p.facturaFecha)} · venció el ${fmtDate(vencimientoFactura(p))} · hace ${dias}d</div>
             </div>
             <button class="btn-secondary" style="font-size:10px;padding:3px 8px;background:rgba(37,211,102,0.12);border-color:#25d366;color:#25d366" onclick="reclamarPresupuestoWhatsApp('${p.id}')" title="Mandar recordatorio por WhatsApp">📲 Reclamar</button>
           </div>`;
@@ -11269,7 +11330,7 @@ function reclamarPresupuestoWhatsApp(presupId) {
   const montoFinal = p.recargoPct ? Math.round(p.monto*(1+p.recargoPct/100)) : (p.monto||0);
   const numPresup = String(p.num||p.id).padStart(4,'0');
   const msg = `Buen día ${cl.nombre}, ¿cómo está? Le escribimos de MEB Machinery Solutions. `
-    + `Queríamos consultarle por el presupuesto N° ${numPresup} — el plazo de pago de ${p.plazoPago} días ya se cumplió hace ${dias} día${dias===1?'':'s'} y todavía no tenemos el cobro registrado de nuestro lado. `
+    + `Queríamos consultarle por el presupuesto N° ${numPresup}${p.facturaNro?' (factura N° '+p.facturaNro+')':''}: la factura venció el ${fmtDate(vencimientoFactura(p))}, hace ${dias} día${dias===1?'':'s'}, y todavía no tenemos el cobro registrado. `
     + `El monto es de $${montoFinal.toLocaleString('es-AR')}. ¿Podríamos coordinar el pago cuando tenga un momento? Quedamos a disposición, ¡muchas gracias!`;
   const tel = cl.telefono.replace(/\D/g,'');
   window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, '_blank');
